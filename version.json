@@ -2,8 +2,8 @@
   "versionCode": 1,
   "versionName": "1.0",
   "apkUrl": "https://github.com/Badri9th/Dialer/releases/download/v1.0/SwiftDial-v1.0.apk",
-  "sha256": "29f6c3055730ed39e18632ceb868386c53ee05c5b29c1e60f2a4550b166c0619",
-  "releaseNotes": "ci: fix release workflow git push conflicts and add asset",
-  "publishedAt": "2026-12-20T18:26:34Z",
+  "sha256": "8406d7d8163afb58be8c41dce36d51ca74c26a3f1823cde2517439cedffbf6ad",
+  "releaseNotes": "feat(audio): add CallAudioHelperService for Android 12/13 call compatibility",
+  "publishedAt": "2026-12-20T19:07:44Z",
   "mandatory": false
 }

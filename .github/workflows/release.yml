@@ -15,7 +15,7 @@ on:
       release_notes:
         description: "Release notes shown in the app update popup"
         required: false
-        default: "Performance improvements, bug fixes, and recording enhancements."
+        default: "Bug fixes, call recording improvements, and enhancements."
 
 permissions:
   contents: write
@@ -55,19 +55,68 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
           echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
 
-      - name: Read version info from app/build.gradle.kts
+      - name: Resolve and auto-bump app version
         id: app_version
         run: |
-          VERSION_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
-          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
-          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
-            echo "::error::Could not parse versionCode / versionName from app/build.gradle.kts"
-            exit 1
-          fi
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "apk_name=SwiftDial-v${VERSION_NAME}.apk" >> "$GITHUB_OUTPUT"
+          python3 - <<'EOF'
+          import json, os, re
+
+          gradle_path = "app/build.gradle.kts"
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              gradle = f.read()
+
+          m_code = re.search(r'(?m)^(\s*versionCode\s*=\s*)(\d+)', gradle)
+          m_name = re.search(r'(?m)^(\s*versionName\s*=\s*")([^"]+)(")', gradle)
+          if not m_code or not m_name:
+              raise SystemExit("Could not parse versionCode / versionName from app/build.gradle.kts")
+
+          gradle_code = int(m_code.group(2))
+          gradle_name = m_name.group(2).strip()
+
+          json_code = 0
+          json_name = ""
+          if os.path.exists("version.json"):
+              try:
+                  with open("version.json", "r", encoding="utf-8") as f:
+                      vj = json.load(f)
+                  json_code = int(vj.get("versionCode", 0))
+                  json_name = str(vj.get("versionName", "")).strip()
+              except Exception:
+                  pass
+
+          def bump_name(name: str) -> str:
+              parts = name.split(".")
+              if all(p.isdigit() for p in parts) and len(parts) >= 2:
+                  parts[-1] = str(int(parts[-1]) + 1)
+                  return ".".join(parts)
+              return f"{name}.1" if name else "1.1"
+
+          # Keep manual bumps when gradle versionCode is already ahead of version.json;
+          # otherwise auto-increment so every release produces a fresh version & tag.
+          bumped_file = False
+          if gradle_code > json_code:
+              new_code = gradle_code
+              new_name = gradle_name
+          else:
+              base_name = json_name or gradle_name
+              new_code = json_code + 1
+              new_name = bump_name(base_name)
+              gradle = re.sub(r'(?m)^(\s*versionCode\s*=\s*)\d+', rf'\g<1>{new_code}', gradle, count=1)
+              gradle = re.sub(r'(?m)^(\s*versionName\s*=\s*")[^"]+(")', rf'\g<1>{new_name}\g<2>', gradle, count=1)
+              with open(gradle_path, "w", encoding="utf-8") as f:
+                  f.write(gradle)
+              bumped_file = True
+
+          tag = f"v{new_name}"
+          apk_name = f"SwiftDial-v{new_name}.apk"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_code={new_code}\n")
+              out.write(f"version_name={new_name}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"apk_name={apk_name}\n")
+              out.write(f"bumped_file={'true' if bumped_file else 'false'}\n")
+          print(f"Resolved release version: {new_name} (code {new_code}), auto_bumped={bumped_file}")
+          EOF
 
       - name: Build signed release APK
         env:
@@ -118,16 +167,20 @@ jobs:
               f.write("\n")
           EOF
 
-      - name: Commit updated version.json to default branch
+      - name: Commit updated version files to default branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           DEFAULT_BRANCH=$(git remote show origin | awk '/HEAD branch/ {print $NF}')
-          git add version.json
+          git add version.json app/build.gradle.kts
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): update version.json to v${{ steps.app_version.outputs.version_name }} [skip ci]"
+            git commit -m "chore(release): update version to v${{ steps.app_version.outputs.version_name }} (code ${{ steps.app_version.outputs.version_code }}) [skip ci]"
             git fetch origin "$DEFAULT_BRANCH"
-            git rebase -X theirs "origin/${DEFAULT_BRANCH}" || true
+            if ! git rebase -X theirs "origin/${DEFAULT_BRANCH}"; then
+              git rebase --abort || true
+              echo "::error::Failed to rebase release commit onto origin/${DEFAULT_BRANCH}"
+              exit 1
+            fi
             git push origin "HEAD:${DEFAULT_BRANCH}"
           fi
 
@@ -136,6 +189,7 @@ jobs:
         with:
           tag_name: ${{ steps.app_version.outputs.tag }}
           name: "SwiftDial v${{ steps.app_version.outputs.version_name }}"
+          make_latest: "true"
           body: |
             ${{ github.event.inputs.release_notes || github.event.head_commit.message || 'New signed release of SwiftDial.' }}
 

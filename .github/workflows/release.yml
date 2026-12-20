@@ -123,13 +123,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           DEFAULT_BRANCH=$(git remote show origin | awk '/HEAD branch/ {print $NF}')
-          git fetch origin "$DEFAULT_BRANCH"
-          git checkout "$DEFAULT_BRANCH"
-          git pull --rebase origin "$DEFAULT_BRANCH"
           git add version.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): update version.json to v${{ steps.app_version.outputs.version_name }} [skip ci]"
-            git push origin "$DEFAULT_BRANCH"
+            git fetch origin "$DEFAULT_BRANCH"
+            git rebase -X theirs "origin/${DEFAULT_BRANCH}" || true
+            git push origin "HEAD:${DEFAULT_BRANCH}"
           fi
 
       - name: Publish GitHub Release with APK

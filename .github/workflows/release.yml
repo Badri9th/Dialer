@@ -2,6 +2,12 @@ name: Build & Publish Signed APK
 
 on:
   push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - "version.json"
+      - "**.md"
     tags:
       - "v*"
   workflow_dispatch:
@@ -14,8 +20,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-apk:
+    if: "!contains(github.event.head_commit.message, 'chore(release):')"
     runs-on: ubuntu-latest
 
     steps:
@@ -85,19 +96,20 @@ jobs:
           VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
           TAG_NAME: ${{ steps.app_version.outputs.tag }}
           APK_NAME: ${{ steps.app_version.outputs.apk_name }}
-          RELEASE_NOTES: ${{ github.event.inputs.release_notes || 'New signed release published via GitHub Actions.' }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes || github.event.head_commit.message || 'New signed release published via GitHub Actions.' }}
         run: |
-          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          APK_URL="https://github.com/${GH_REPO}/releases/download/${TAG_NAME}/${APK_NAME}"
-          SHA256=$(awk '{print $1}' "${APK_NAME}.sha256")
+          export PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          export APK_URL="https://github.com/${GH_REPO}/releases/download/${TAG_NAME}/${APK_NAME}"
+          export SHA256=$(awk '{print $1}' "${APK_NAME}.sha256")
           python3 - <<'EOF'
           import json, os
+          notes = os.environ["RELEASE_NOTES"].splitlines()[0].strip()
           data = {
               "versionCode": int(os.environ["VERSION_CODE"]),
               "versionName": os.environ["VERSION_NAME"],
               "apkUrl": os.environ["APK_URL"],
               "sha256": os.environ["SHA256"],
-              "releaseNotes": os.environ["RELEASE_NOTES"],
+              "releaseNotes": notes or "New signed release published via GitHub Actions.",
               "publishedAt": os.environ["PUBLISHED_AT"],
               "mandatory": False,
           }
@@ -113,9 +125,10 @@ jobs:
           DEFAULT_BRANCH=$(git remote show origin | awk '/HEAD branch/ {print $NF}')
           git fetch origin "$DEFAULT_BRANCH"
           git checkout "$DEFAULT_BRANCH"
+          git pull --rebase origin "$DEFAULT_BRANCH"
           git add version.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): update version.json to v${{ steps.app_version.outputs.version_name }}"
+            git commit -m "chore(release): update version.json to v${{ steps.app_version.outputs.version_name }} [skip ci]"
             git push origin "$DEFAULT_BRANCH"
           fi
 
@@ -125,9 +138,9 @@ jobs:
           tag_name: ${{ steps.app_version.outputs.tag }}
           name: "SwiftDial v${{ steps.app_version.outputs.version_name }}"
           body: |
-            ${{ github.event.inputs.release_notes || 'New signed release of SwiftDial.' }}
+            ${{ github.event.inputs.release_notes || github.event.head_commit.message || 'New signed release of SwiftDial.' }}
 
-            **Install:** Download `${{ steps.app_version.outputs.apk_name }}` below or use **Settings → Check for Updates** inside the app.
+            **Install:** Download `${{ steps.app_version.outputs.apk_name }}` below or use **Settings → Updates & Releases → Check for Updates** inside the app.
           files: |
             ${{ steps.app_version.outputs.apk_name }}
             ${{ steps.app_version.outputs.apk_name }}.sha256

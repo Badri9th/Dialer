@@ -7,6 +7,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.SwiftDialDatabase
 import com.example.data.repository.SwiftDialRepository
 import com.example.telecom.CallNotificationHelper
+import com.example.telecom.IncomingRingerManager
 import com.example.update.AppUpdateManager
 
 class SwiftDialApplication : Application() {
@@ -29,6 +30,9 @@ class SwiftDialApplication : Application() {
     lateinit var appUpdateManager: AppUpdateManager
         private set
 
+    lateinit var incomingRingerManager: IncomingRingerManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -42,6 +46,7 @@ class SwiftDialApplication : Application() {
         recorderManager = CallRecorderManager(this)
         audioPlayerManager = AudioPlayerManager()
         appUpdateManager = AppUpdateManager(this)
+        incomingRingerManager = IncomingRingerManager(this)
         CallNotificationHelper.ensureChannels(this)
     }
 

@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -179,7 +180,26 @@ fun ActiveCallScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.size(48.dp))
+                if (callState.isPreview && !recordingState.isRecording) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier.border(
+                            width = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(50),
+                        ),
+                    ) {
+                        Text(
+                            text = "PREVIEW · TEST RING",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp),
+                            color = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.size(48.dp))
+                }
             }
 
             Spacer(Modifier.height(34.dp))
@@ -410,24 +430,18 @@ private fun BreathingHaloRing(
         label = "call_halo_progress",
     )
     Canvas(modifier = modifier) {
-        val baseRadius = size.minDimension * 0.30f
+        val baseRadius = size.minDimension * 0.28f
         val maxRadius = size.minDimension * 0.49f
-        val r1 = baseRadius + (maxRadius - baseRadius) * progress
-        val a1 = (1f - progress) * 0.45f
-        val p2 = (progress + 0.5f) % 1f
-        val r2 = baseRadius + (maxRadius - baseRadius) * p2
-        val a2 = (1f - p2) * 0.30f
-
-        drawCircle(
-            color = color.copy(alpha = a1),
-            radius = r1,
-            style = Stroke(width = 1.5.dp.toPx()),
-        )
-        drawCircle(
-            color = color.copy(alpha = a2),
-            radius = r2,
-            style = Stroke(width = 1.2.dp.toPx()),
-        )
+        for (i in 0..2) {
+            val p = (progress + i / 3f) % 1f
+            val r = baseRadius + (maxRadius - baseRadius) * p
+            val a = (1f - p) * 0.50f
+            drawCircle(
+                color = color.copy(alpha = a),
+                radius = r,
+                style = Stroke(width = (1.8f - p * 0.7f).dp.toPx()),
+            )
+        }
     }
 }
 
@@ -441,10 +455,19 @@ private fun IncomingCallActionDock(
         initialValue = 1f,
         targetValue = 1.07f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
+            animation = tween(820, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "pickup_pulse_scale",
+    )
+    val wobble by pulse.animateFloat(
+        initialValue = -10f,
+        targetValue = 10f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(220, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pickup_wobble",
     )
 
     Column(
@@ -514,7 +537,9 @@ private fun IncomingCallActionDock(
                                 imageVector = Icons.Filled.Call,
                                 contentDescription = "Pick up call",
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .rotate(wobble),
                             )
                         }
                     }

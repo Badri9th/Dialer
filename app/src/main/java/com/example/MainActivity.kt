@@ -547,6 +547,7 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                 onAutoAnswerChange = viewModel::setAutoAnswerEnabled,
                 onAutoAnswerDelayChange = viewModel::setAutoAnswerDelaySeconds,
                 onBackgroundPopupChange = viewModel::setBackgroundCallPopupEnabled,
+                onTestIncomingCall = { CallStateManager.startPreviewIncomingCall() },
                 onDtmfTonesChange = viewModel::setDtmfKeypadTones,
                 onHapticsChange = viewModel::setHapticFeedback,
                 onAudioQualityChange = viewModel::setAudioQuality,

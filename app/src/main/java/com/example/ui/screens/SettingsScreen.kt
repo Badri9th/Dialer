@@ -118,6 +118,7 @@ fun SettingsScreen(
     onAutoAnswerChange: (Boolean) -> Unit,
     onAutoAnswerDelayChange: (Int) -> Unit,
     onBackgroundPopupChange: (Boolean) -> Unit,
+    onTestIncomingCall: () -> Unit,
     onDtmfTonesChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onAudioQualityChange: (AudioQuality) -> Unit,
@@ -417,6 +418,25 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+
+                            InsetDivider()
+
+                            SettingsActionRow(
+                                icon = Icons.Filled.VolumeUp,
+                                iconTint = CallAcceptEmerald,
+                                title = "Test Ring & Call Screen",
+                                subtitle = "Preview ringtone, animation, Pick up & Hang up",
+                                trailing = {
+                                    OutlinedButton(
+                                        onClick = onTestIncomingCall,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("settings_test_ring_button"),
+                                    ) {
+                                        Text("Preview", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                },
+                            )
                         }
                     }
                 }

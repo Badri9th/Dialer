@@ -13,7 +13,8 @@ import com.example.MainActivity
 import com.example.R
 
 object CallNotificationHelper {
-    const val CHANNEL_CALLS_HEADSUP = "swiftdial_active_calls_headsup"
+    const val CHANNEL_INCOMING_CALLS = "swiftdial_incoming_calls"
+    const val CHANNEL_ONGOING_CALLS = "swiftdial_ongoing_calls"
     const val CHANNEL_RECORDING = "swiftdial_silent_recording"
     const val NOTIFICATION_ID_CALL = 4101
 
@@ -21,8 +22,22 @@ object CallNotificationHelper {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
-        val callChannel = NotificationChannel(
-            CHANNEL_CALLS_HEADSUP,
+        // Incoming heads-up channel — sound/vibration handled deterministically by IncomingRingerManager
+        // (no setSound(null) forced on ongoing silence flags, high priority pop-up over other apps).
+        val incomingChannel = NotificationChannel(
+            CHANNEL_INCOMING_CALLS,
+            "Incoming Calls",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Heads-up incoming call alerts with Pick up and Hang up actions"
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            enableVibration(true)
+            setSound(null, null) // Avoids double-ringing alongside IncomingRingerManager
+        }
+
+        // Ongoing call channel — strictly silent so active calls & recording have ZERO beeps/prompts.
+        val ongoingChannel = NotificationChannel(
+            CHANNEL_ONGOING_CALLS,
             context.getString(R.string.notification_channel_calls),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
@@ -42,7 +57,8 @@ object CallNotificationHelper {
             enableVibration(false)
         }
 
-        manager.createNotificationChannel(callChannel)
+        manager.createNotificationChannel(incomingChannel)
+        manager.createNotificationChannel(ongoingChannel)
         manager.createNotificationChannel(recChannel)
     }
 
@@ -65,10 +81,14 @@ object CallNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val isRinging = callState.phase == ActiveCallPhase.RINGING
+        val channelId = if (isRinging) CHANNEL_INCOMING_CALLS else CHANNEL_ONGOING_CALLS
+
         val statusLabel = when {
-            callState.phase == ActiveCallPhase.RINGING && callState.autoAnswerRemainingSec != null ->
+            isRinging && callState.autoAnswerRemainingSec != null ->
                 "Auto-answering in ${callState.autoAnswerRemainingSec}s..."
-            callState.phase == ActiveCallPhase.RINGING -> "Incoming call"
+            isRinging && callState.isPreview -> "Incoming call (Test Preview)"
+            isRinging -> "Incoming call"
             callState.phase == ActiveCallPhase.DIALING -> "Calling..."
             callState.phase == ActiveCallPhase.ACTIVE -> if (isRecording) "Ongoing · Silent rec" else "Ongoing call"
             callState.phase == ActiveCallPhase.HOLDING -> "On hold"
@@ -76,27 +96,28 @@ object CallNotificationHelper {
             else -> "Call"
         }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS_HEADSUP)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(
-                if (callState.phase == ActiveCallPhase.RINGING) {
-                    android.R.drawable.sym_call_incoming
-                } else {
-                    android.R.drawable.sym_call_outgoing
-                },
+                if (isRinging) android.R.drawable.sym_call_incoming else android.R.drawable.sym_call_outgoing,
             )
             .setContentTitle(callState.contactName.ifBlank { callState.phoneNumber.ifBlank { "Active call" } })
             .setContentText(statusLabel)
-            .setSubText(if (callState.phoneNumber.isNotBlank() && callState.contactName != callState.phoneNumber) callState.phoneNumber else null)
+            .setSubText(
+                if (callState.phoneNumber.isNotBlank() && callState.contactName != callState.phoneNumber) {
+                    callState.phoneNumber
+                } else {
+                    null
+                },
+            )
             .setOngoing(true)
-            .setSilent(true)
+            .setSilent(!isRinging)
             .setAutoCancel(false)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPendingIntent)
 
-        if (callState.phase == ActiveCallPhase.RINGING) {
-            // Heads-up pop-up buttons: Pick up & Hang up (and Cancel if auto-answer countdown is running)
+        if (isRinging) {
             val answerPI = actionPendingIntent(context, CallActionReceiver.ACTION_ANSWER, 101)
             val declinePI = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE_OR_END, 102)
             builder.addAction(
@@ -126,8 +147,11 @@ object CallNotificationHelper {
             if (useFullScreenIntent) {
                 builder.setFullScreenIntent(openPendingIntent, true)
             }
-        } else if (callState.phase == ActiveCallPhase.ACTIVE || callState.phase == ActiveCallPhase.HOLDING || callState.phase == ActiveCallPhase.DIALING) {
-            // After pick up (or outgoing): Speaker & Hang up buttons right inside the pop-up notification!
+        } else if (
+            callState.phase == ActiveCallPhase.ACTIVE ||
+            callState.phase == ActiveCallPhase.HOLDING ||
+            callState.phase == ActiveCallPhase.DIALING
+        ) {
             val isSpeaker = callState.audioRoute == CallAudioState.ROUTE_SPEAKER
             val speakerPI = actionPendingIntent(context, CallActionReceiver.ACTION_TOGGLE_SPEAKER, 104)
             val endPI = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE_OR_END, 105)
@@ -165,12 +189,22 @@ object CallNotificationHelper {
         )
     }
 
-    fun updateActiveNotification(context: Context, callState: ActiveCallUiState, isRecording: Boolean, useFullScreenIntent: Boolean) {
+    fun updateActiveNotification(
+        context: Context,
+        callState: ActiveCallUiState,
+        isRecording: Boolean,
+        useFullScreenIntent: Boolean,
+    ) {
         if (!callState.hasCall) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.notify(
             NOTIFICATION_ID_CALL,
             buildCallNotification(context, callState, isRecording, useFullScreenIntent),
         )
+    }
+
+    fun cancelCallNotification(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(NOTIFICATION_ID_CALL)
     }
 }

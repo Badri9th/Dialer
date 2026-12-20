@@ -41,11 +41,12 @@ data class ActiveCallUiState(
     val isScreenMinimized: Boolean = false,
     val isAutoRecordMatched: Boolean = false,
     val autoAnswerRemainingSec: Int? = null,
+    val isPreview: Boolean = false,
 )
 
 /**
- * Lightweight thread-safe Telecom state hub keeping active call recompositions,
- * auto-answer countdowns, and heads-up pop-up notification actions ultra-fast.
+ * Lightweight thread-safe Telecom state hub managing active calls, ringtone/vibration playback,
+ * auto-answer countdowns, heads-up pop-up notifications, and an interactive preview call test.
  */
 object CallStateManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -95,7 +96,14 @@ object CallStateManager {
             isIncoming = isIncoming,
             connectedAtElapsedMs = if (initialPhase == ActiveCallPhase.ACTIVE) SystemClock.elapsedRealtime() else 0L,
             isScreenMinimized = false,
+            isPreview = false,
         )
+
+        if (initialPhase == ActiveCallPhase.RINGING) {
+            SwiftDialApplication.instance.incomingRingerManager.startRinging()
+        } else {
+            SwiftDialApplication.instance.incomingRingerManager.stopRinging()
+        }
 
         // Resolve contact name, contact-wise auto-record rule, and auto-answer countdown off main thread.
         scope.launch {
@@ -120,11 +128,49 @@ object CallStateManager {
         }
     }
 
+    /**
+     * Launches an explicit test preview of the incoming call screen, device ringtone, vibration,
+     * heads-up pop-up notification, and auto-answer countdown without creating fake call logs.
+     */
+    fun startPreviewIncomingCall() {
+        if (_callState.value.hasCall && !_callState.value.isPreview) return
+        cancelAutoAnswer()
+        val app = SwiftDialApplication.instance
+
+        _callState.value = ActiveCallUiState(
+            hasCall = true,
+            phase = ActiveCallPhase.RINGING,
+            phoneNumber = "Test Preview",
+            contactName = "Incoming Call Test",
+            isIncoming = true,
+            connectedAtElapsedMs = 0L,
+            isScreenMinimized = false,
+            isPreview = true,
+        )
+        app.incomingRingerManager.startRinging()
+
+        scope.launch {
+            val settings = app.preferences.settingsFlow.first()
+            CallNotificationHelper.updateActiveNotification(
+                context = app,
+                callState = _callState.value,
+                isRecording = false,
+                useFullScreenIntent = false,
+            )
+            if (settings.autoAnswerEnabled) {
+                startAutoAnswerCountdown(settings.autoAnswerDelaySeconds)
+            }
+        }
+    }
+
     fun onCallStateChanged(call: Call, newState: Int) {
         if (call != currentCall) return
         val phase = mapPhase(newState)
         if (phase != ActiveCallPhase.RINGING) {
             cancelAutoAnswer()
+            SwiftDialApplication.instance.incomingRingerManager.stopRinging()
+        } else {
+            SwiftDialApplication.instance.incomingRingerManager.startRinging()
         }
         val connectedAt = when {
             phase == ActiveCallPhase.ACTIVE && _callState.value.connectedAtElapsedMs == 0L ->
@@ -143,13 +189,16 @@ object CallStateManager {
             triggerSilentAutoRecordIfNeeded()
         } else if (phase == ActiveCallPhase.DISCONNECTED) {
             finishAndSaveRecordingIfActive()
+            CallNotificationHelper.cancelCallNotification(SwiftDialApplication.instance)
         }
     }
 
     fun onCallRemoved(call: Call) {
         if (call != currentCall) return
         cancelAutoAnswer()
+        SwiftDialApplication.instance.incomingRingerManager.stopRinging()
         finishAndSaveRecordingIfActive()
+        CallNotificationHelper.cancelCallNotification(SwiftDialApplication.instance)
         currentCall = null
         autoRecordTriggeredForCurrentCall = false
         _callState.value = ActiveCallUiState()
@@ -188,7 +237,7 @@ object CallStateManager {
     }
 
     private fun triggerSilentAutoRecordIfNeeded() {
-        if (autoRecordTriggeredForCurrentCall) return
+        if (_callState.value.isPreview || autoRecordTriggeredForCurrentCall) return
         val snapshot = _callState.value
         scope.launch {
             val app = SwiftDialApplication.instance
@@ -198,7 +247,6 @@ object CallStateManager {
             if (app.recorderManager.state.value.isRecording) return@launch
 
             autoRecordTriggeredForCurrentCall = true
-            // Silent start — ZERO announcement audio, ZERO TTS, ZERO beep.
             app.recorderManager.startRecording(
                 phoneNumber = snapshot.phoneNumber,
                 contactName = snapshot.contactName,
@@ -224,9 +272,9 @@ object CallStateManager {
             app.recorderManager.startRecording(
                 phoneNumber = snapshot.phoneNumber,
                 contactName = snapshot.contactName,
-                callType = if (snapshot.isIncoming) "INCOMING" else "OUTGOING",
+                callType = if (snapshot.isPreview) "VOICE_CLIP" else if (snapshot.isIncoming) "INCOMING" else "OUTGOING",
                 quality = quality,
-                preferCallAudio = true,
+                preferCallAudio = !snapshot.isPreview,
             )
             refreshHeadsUpNotification()
         }
@@ -242,11 +290,33 @@ object CallStateManager {
 
     fun answerCall() {
         cancelAutoAnswer()
+        val app = SwiftDialApplication.instance
+        app.incomingRingerManager.stopRinging()
+
+        if (_callState.value.isPreview) {
+            _callState.value = _callState.value.copy(
+                phase = ActiveCallPhase.ACTIVE,
+                connectedAtElapsedMs = SystemClock.elapsedRealtime(),
+                autoAnswerRemainingSec = null,
+            )
+            refreshHeadsUpNotification()
+            return
+        }
         runCatching { currentCall?.answer(VideoProfile.STATE_AUDIO_ONLY) }
     }
 
     fun declineOrEndCall() {
         cancelAutoAnswer()
+        val app = SwiftDialApplication.instance
+        app.incomingRingerManager.stopRinging()
+
+        if (_callState.value.isPreview) {
+            finishAndSaveRecordingIfActive()
+            CallNotificationHelper.cancelCallNotification(app)
+            _callState.value = ActiveCallUiState()
+            return
+        }
+
         val call = currentCall ?: return
         runCatching {
             if (readCallState(call) == Call.STATE_RINGING) {
@@ -258,8 +328,12 @@ object CallStateManager {
     }
 
     fun toggleMute() {
-        val service = inCallService ?: return
         val next = !_callState.value.isMuted
+        if (_callState.value.isPreview) {
+            _callState.value = _callState.value.copy(isMuted = next)
+            return
+        }
+        val service = inCallService ?: return
         runCatching {
             service.setMuted(next)
             _callState.value = _callState.value.copy(isMuted = next)
@@ -268,12 +342,17 @@ object CallStateManager {
 
     @Suppress("DEPRECATION")
     fun toggleSpeaker() {
-        val service = inCallService ?: return
         val nextRoute = if (_callState.value.audioRoute == CallAudioState.ROUTE_SPEAKER) {
             CallAudioState.ROUTE_EARPIECE
         } else {
             CallAudioState.ROUTE_SPEAKER
         }
+        if (_callState.value.isPreview) {
+            _callState.value = _callState.value.copy(audioRoute = nextRoute)
+            refreshHeadsUpNotification()
+            return
+        }
+        val service = inCallService ?: return
         runCatching {
             service.setAudioRoute(nextRoute)
             _callState.value = _callState.value.copy(audioRoute = nextRoute)
@@ -283,6 +362,11 @@ object CallStateManager {
 
     @Suppress("DEPRECATION")
     fun selectAudioRoute(route: Int) {
+        if (_callState.value.isPreview) {
+            _callState.value = _callState.value.copy(audioRoute = route)
+            refreshHeadsUpNotification()
+            return
+        }
         val service = inCallService ?: return
         runCatching {
             service.setAudioRoute(route)
@@ -292,6 +376,16 @@ object CallStateManager {
     }
 
     fun toggleHold() {
+        if (_callState.value.isPreview) {
+            val next = if (_callState.value.phase == ActiveCallPhase.HOLDING) {
+                ActiveCallPhase.ACTIVE
+            } else {
+                ActiveCallPhase.HOLDING
+            }
+            _callState.value = _callState.value.copy(phase = next)
+            refreshHeadsUpNotification()
+            return
+        }
         val call = currentCall ?: return
         runCatching {
             if (_callState.value.phase == ActiveCallPhase.HOLDING) {
@@ -303,10 +397,12 @@ object CallStateManager {
     }
 
     fun playDtmf(digit: Char) {
+        if (_callState.value.isPreview) return
         runCatching { currentCall?.playDtmfTone(digit) }
     }
 
     fun stopDtmf() {
+        if (_callState.value.isPreview) return
         runCatching { currentCall?.stopDtmfTone() }
     }
 
@@ -323,7 +419,7 @@ object CallStateManager {
         val isRecording = app.recorderManager.state.value.isRecording
         scope.launch {
             val popupEnabled = app.preferences.settingsFlow.first().backgroundCallPopupEnabled
-            val useFullScreen = !popupEnabled && !isAppInForeground
+            val useFullScreen = !state.isPreview && !popupEnabled && !isAppInForeground
             CallNotificationHelper.updateActiveNotification(
                 context = app,
                 callState = state,

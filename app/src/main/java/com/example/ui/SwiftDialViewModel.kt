@@ -1,0 +1,604 @@
+package com.example.ui
+
+import android.Manifest
+import android.app.Application
+import android.app.role.RoleManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.CallLog
+import android.provider.ContactsContract
+import android.telecom.TelecomManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.SwiftDialApplication
+import com.example.audio.ActiveRecordingState
+import com.example.audio.PlaybackState
+import com.example.data.local.AudioQuality
+import com.example.data.local.DialerSettings
+import com.example.data.local.ThemeMode
+import com.example.data.model.CallDirection
+import com.example.data.model.CallLogEntry
+import com.example.data.model.ContactRecordingGroup
+import com.example.data.model.DialerContact
+import com.example.data.model.PermissionsStatus
+import com.example.data.model.RecordingUiItem
+import com.example.telecom.ActiveCallUiState
+import com.example.telecom.CallStateManager
+import com.example.update.RemoteAppVersion
+import com.example.update.UpdateCheckState
+import com.example.util.PhoneUtils
+import com.example.util.T9SearchEngine
+import kotlinx.coroutines.flow.first
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class AppTab(val label: String) {
+    KEYPAD("Keypad"),
+    RECENTS("Recents"),
+    CONTACTS("Contacts"),
+    RECORDINGS("Recordings"),
+}
+
+enum class RecentsFilter(val label: String) {
+    ALL("All"),
+    MISSED("Missed"),
+    RECORDED("Recorded"),
+}
+
+enum class RecordingsFilter(val label: String) {
+    ALL("All"),
+    BY_CONTACT("By Contact"),
+    STARRED("Starred"),
+}
+
+class SwiftDialViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as SwiftDialApplication
+    private val repository = app.repository
+    private val preferences = app.preferences
+    val recorderManager = app.recorderManager
+    val audioPlayerManager = app.audioPlayerManager
+    val appUpdateManager = app.appUpdateManager
+
+    private val _selectedTab = MutableStateFlow(AppTab.KEYPAD)
+    val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    private val _dialQuery = MutableStateFlow("")
+    val dialQuery: StateFlow<String> = _dialQuery.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _recentsFilter = MutableStateFlow(RecentsFilter.ALL)
+    val recentsFilter: StateFlow<RecentsFilter> = _recentsFilter.asStateFlow()
+
+    private val _recordingsFilter = MutableStateFlow(RecordingsFilter.ALL)
+    val recordingsFilter: StateFlow<RecordingsFilter> = _recordingsFilter.asStateFlow()
+
+    private val _contacts = MutableStateFlow<List<DialerContact>>(emptyList())
+    val contacts: StateFlow<List<DialerContact>> = _contacts.asStateFlow()
+
+    private val _callLogs = MutableStateFlow<List<CallLogEntry>>(emptyList())
+    val callLogs: StateFlow<List<CallLogEntry>> = _callLogs.asStateFlow()
+
+    private val _permissions = MutableStateFlow(PermissionsStatus())
+    val permissions: StateFlow<PermissionsStatus> = _permissions.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _selectedContact = MutableStateFlow<DialerContact?>(null)
+    val selectedContact: StateFlow<DialerContact?> = _selectedContact.asStateFlow()
+
+    private val _showSettings = MutableStateFlow(false)
+    val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
+
+    private val _showVoiceClipDialog = MutableStateFlow(false)
+    val showVoiceClipDialog: StateFlow<Boolean> = _showVoiceClipDialog.asStateFlow()
+
+    val settings: StateFlow<DialerSettings> = preferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DialerSettings())
+
+    val autoRecordRules: StateFlow<List<com.example.data.local.ContactRecordingRuleEntity>> = repository.autoRecordRules
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val autoRecordNumbers: StateFlow<Set<String>> = repository.autoRecordNumbers
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val recordings: StateFlow<List<RecordingUiItem>> = repository.recordings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeCallState: StateFlow<ActiveCallUiState> = CallStateManager.callState
+    val activeRecordingState: StateFlow<ActiveRecordingState> = recorderManager.state
+    val playbackState: StateFlow<PlaybackState> = audioPlayerManager.state
+    val updateState: StateFlow<UpdateCheckState> = appUpdateManager.state
+
+    val t9Matches: StateFlow<List<DialerContact>> = combine(_contacts, _dialQuery) { list, query ->
+        if (query.isBlank()) emptyList() else T9SearchEngine.match(list, query, limit = 6)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recordedNumbersSet: StateFlow<Set<String>> = combine(recordings) { arr ->
+        arr[0].map { it.normalizedNumber }.toSet()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val filteredCallLogs: StateFlow<List<CallLogEntry>> = combine(
+        _callLogs,
+        _recentsFilter,
+        _searchQuery,
+        recordedNumbersSet,
+    ) { logs, filter, query, recSet ->
+        val q = query.trim().lowercase()
+        logs.filter { entry ->
+            val matchesFilter = when (filter) {
+                RecentsFilter.ALL -> true
+                RecentsFilter.MISSED -> entry.direction == CallDirection.MISSED || entry.direction == CallDirection.REJECTED
+                RecentsFilter.RECORDED -> entry.normalizedNumber in recSet
+            }
+            val matchesQuery = q.isEmpty() ||
+                (entry.cachedName?.lowercase()?.contains(q) == true) ||
+                entry.phoneNumber.lowercase().contains(q)
+            matchesFilter && matchesQuery
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredContacts: StateFlow<List<DialerContact>> = combine(
+        _contacts,
+        _searchQuery,
+        autoRecordNumbers,
+    ) { list, query, autoSet ->
+        val q = query.trim().lowercase()
+        val filtered = if (q.isEmpty()) {
+            list
+        } else {
+            list.filter {
+                it.displayName.lowercase().contains(q) ||
+                    it.phoneNumber.lowercase().contains(q)
+            }
+        }
+        filtered.sortedWith(
+            compareByDescending<DialerContact> { it.isStarred }
+                .thenByDescending { it.normalizedNumber in autoSet }
+                .thenBy { it.displayName.lowercase() },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredRecordings: StateFlow<List<RecordingUiItem>> = combine(
+        recordings,
+        _recordingsFilter,
+        _searchQuery,
+    ) { list, filter, query ->
+        val q = query.trim().lowercase()
+        list.filter { rec ->
+            val matchesFilter = when (filter) {
+                RecordingsFilter.STARRED -> rec.isFavorite
+                else -> true
+            }
+            val matchesQuery = q.isEmpty() ||
+                rec.contactName.lowercase().contains(q) ||
+                rec.phoneNumber.lowercase().contains(q)
+            matchesFilter && matchesQuery
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val groupedRecordingsByContact: StateFlow<List<ContactRecordingGroup>> = combine(
+        filteredRecordings,
+    ) { arr ->
+        arr[0]
+            .groupBy { it.normalizedNumber.ifEmpty { it.phoneNumber } }
+            .map { (norm, items) ->
+                val newest = items.maxByOrNull { it.createdAt } ?: items.first()
+                ContactRecordingGroup(
+                    normalizedNumber = norm,
+                    displayName = newest.contactName.ifBlank { newest.phoneNumber },
+                    phoneNumber = newest.phoneNumber,
+                    recordings = items.sortedByDescending { it.createdAt },
+                    totalDurationMs = items.sumOf { it.durationMs },
+                )
+            }
+            .sortedByDescending { group -> group.recordings.maxOfOrNull { it.createdAt } ?: 0L }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var callLogObserver: ContentObserver? = null
+    private var contactsObserver: ContentObserver? = null
+    private var observersRegistered = false
+
+    init {
+        refreshPermissionsAndData()
+    }
+
+    fun selectTab(tab: AppTab) {
+        _selectedTab.value = tab
+    }
+
+    fun appendDialDigit(digit: String) {
+        if (_dialQuery.value.length < 32) {
+            _dialQuery.value += digit
+        }
+    }
+
+    fun setDialNumber(number: String) {
+        _dialQuery.value = number
+    }
+
+    fun backspaceDialDigit() {
+        val current = _dialQuery.value
+        if (current.isNotEmpty()) {
+            _dialQuery.value = current.dropLast(1)
+        }
+    }
+
+    fun clearDialQuery() {
+        _dialQuery.value = ""
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setRecentsFilter(filter: RecentsFilter) {
+        _recentsFilter.value = filter
+    }
+
+    fun setRecordingsFilter(filter: RecordingsFilter) {
+        _recordingsFilter.value = filter
+    }
+
+    fun openContactDetail(contact: DialerContact) {
+        _selectedContact.value = contact
+    }
+
+    fun openContactDetailByNumber(number: String, fallbackName: String?) {
+        val normalized = PhoneUtils.normalizeNumber(number)
+        val existing = _contacts.value.firstOrNull { it.normalizedNumber == normalized }
+        _selectedContact.value = existing ?: DialerContact(
+            id = -1L,
+            displayName = fallbackName?.takeIf { it.isNotBlank() } ?: number,
+            phoneNumber = number,
+            normalizedNumber = normalized,
+            phoneTypeLabel = "Phone",
+            isStarred = false,
+            t9NameIndex = T9SearchEngine.toT9Digits(fallbackName.orEmpty()),
+        )
+    }
+
+    fun closeContactDetail() {
+        _selectedContact.value = null
+    }
+
+    fun setShowSettings(show: Boolean) {
+        _showSettings.value = show
+    }
+
+    fun setShowVoiceClipDialog(show: Boolean) {
+        _showVoiceClipDialog.value = show
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+        recorderManager.clearError()
+        audioPlayerManager.clearError()
+    }
+
+    fun refreshPermissionsAndData() {
+        val status = computePermissionsStatus()
+        _permissions.value = status
+        if (status.hasReadContacts || status.hasReadCallLog) {
+            registerObserversIfNeeded()
+        }
+        viewModelScope.launch {
+            if (status.hasReadContacts) {
+                _contacts.value = repository.loadDeviceContacts()
+            }
+            if (status.hasReadCallLog) {
+                _callLogs.value = repository.loadCallLogs()
+            }
+        }
+    }
+
+    private fun computePermissionsStatus(): PermissionsStatus {
+        fun granted(perm: String): Boolean =
+            ContextCompat.checkSelfPermission(app, perm) == PackageManager.PERMISSION_GRANTED
+
+        val isDefaultDialer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = app.getSystemService(RoleManager::class.java)
+            roleManager?.isRoleHeld(RoleManager.ROLE_DIALER) == true
+        } else {
+            val telecom = app.getSystemService(TelecomManager::class.java)
+            telecom?.defaultDialerPackage == app.packageName
+        }
+
+        val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            granted(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+
+        return PermissionsStatus(
+            hasCallPhone = granted(Manifest.permission.CALL_PHONE),
+            hasReadCallLog = granted(Manifest.permission.READ_CALL_LOG),
+            hasReadContacts = granted(Manifest.permission.READ_CONTACTS),
+            hasRecordAudio = granted(Manifest.permission.RECORD_AUDIO),
+            hasReadPhoneState = granted(Manifest.permission.READ_PHONE_STATE),
+            hasNotifications = hasNotifications,
+            hasInstallPackages = appUpdateManager.canRequestPackageInstalls(),
+            isDefaultDialer = isDefaultDialer,
+        )
+    }
+
+    private fun registerObserversIfNeeded() {
+        if (observersRegistered) return
+        val status = _permissions.value
+        val handler = Handler(Looper.getMainLooper())
+        if (status.hasReadCallLog) {
+            callLogObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    viewModelScope.launch {
+                        _callLogs.value = repository.loadCallLogs()
+                    }
+                }
+            }.also { observer ->
+                runCatching {
+                    app.contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, observer)
+                }
+            }
+        }
+        if (status.hasReadContacts) {
+            contactsObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    viewModelScope.launch {
+                        _contacts.value = repository.loadDeviceContacts()
+                    }
+                }
+            }.also { observer ->
+                runCatching {
+                    app.contentResolver.registerContentObserver(
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        true,
+                        observer,
+                    )
+                }
+            }
+        }
+        observersRegistered = true
+    }
+
+    fun requiredRuntimePermissions(): Array<String> {
+        val list = mutableListOf(
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.RECORD_AUDIO,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            list.add(Manifest.permission.ANSWER_PHONE_CALLS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return list.toTypedArray()
+    }
+
+    fun buildDefaultDialerIntent(): Intent? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = app.getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_DIALER)
+            ) {
+                roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+            } else {
+                null
+            }
+        } else {
+            val telecom = app.getSystemService(TelecomManager::class.java)
+            if (telecom?.defaultDialerPackage != app.packageName) {
+                Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
+                    putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, app.packageName)
+                }
+            } else {
+                null
+            }
+        }
+    }
+
+    fun placeCall(rawNumber: String) {
+        val number = rawNumber.trim()
+        if (number.isEmpty()) {
+            // Recall last dialed number for one-tap speed
+            val lastNumber = _callLogs.value.firstOrNull()?.phoneNumber
+            if (!lastNumber.isNullOrBlank()) {
+                _dialQuery.value = lastNumber
+            }
+            return
+        }
+
+        val uri = Uri.fromParts("tel", number, null)
+        val hasCallPermission = ContextCompat.checkSelfPermission(
+            app,
+            Manifest.permission.CALL_PHONE,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        runCatching {
+            if (hasCallPermission) {
+                val intent = Intent(Intent.ACTION_CALL, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(intent)
+            } else {
+                val intent = Intent(Intent.ACTION_DIAL, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(intent)
+            }
+        }.onFailure {
+            _statusMessage.value = "No phone handler available on this device."
+        }
+    }
+
+    fun sendSms(phoneNumber: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phoneNumber")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        }.onFailure {
+            _statusMessage.value = "No messaging app found."
+        }
+    }
+
+    fun toggleContactAutoRecord(phoneNumber: String, displayName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setContactAutoRecord(phoneNumber, displayName, enabled)
+            _statusMessage.value = if (enabled) {
+                "Silent auto-record enabled for ${displayName.ifBlank { phoneNumber }}"
+            } else {
+                "Auto-record turned off for ${displayName.ifBlank { phoneNumber }}"
+            }
+        }
+    }
+
+    fun startVoiceClipRecording(contactName: String, phoneNumber: String) {
+        viewModelScope.launch {
+            val started = recorderManager.startRecording(
+                phoneNumber = phoneNumber.ifBlank { "Voice Clip" },
+                contactName = contactName.ifBlank { "Voice Clip" },
+                callType = "VOICE_CLIP",
+                quality = settings.value.audioQuality,
+                preferCallAudio = false,
+            )
+            if (!started) {
+                _statusMessage.value = recorderManager.state.value.errorMessage
+                    ?: "Microphone permission required to record."
+            }
+        }
+    }
+
+    fun stopAndSaveVoiceClip() {
+        val entity = recorderManager.stopRecording()
+        if (entity != null) {
+            viewModelScope.launch {
+                repository.saveRecording(entity)
+                _statusMessage.value = "Saved recording for ${entity.contactName}"
+            }
+        }
+    }
+
+    fun toggleFavoriteRecording(item: RecordingUiItem) {
+        viewModelScope.launch {
+            repository.toggleRecordingFavorite(item.id, !item.isFavorite)
+        }
+    }
+
+    fun deleteRecording(item: RecordingUiItem) {
+        audioPlayerManager.stopIfPlaying(item.id)
+        viewModelScope.launch {
+            repository.deleteRecording(item)
+            _statusMessage.value = "Recording deleted"
+        }
+    }
+
+    fun deleteAllRecordings() {
+        audioPlayerManager.stopAll()
+        viewModelScope.launch {
+            repository.deleteAllRecordings()
+            _statusMessage.value = "All local recordings deleted"
+        }
+    }
+
+    fun shareRecording(item: RecordingUiItem) {
+        val shareIntent = repository.buildShareRecordingIntent(item)
+        if (shareIntent == null) {
+            _statusMessage.value = "Recording file is unavailable to share."
+            return
+        }
+        val chooser = Intent.createChooser(shareIntent, "Share call recording").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { app.startActivity(chooser) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferences.setThemeMode(mode) }
+    }
+
+    fun setAutoRecordAllCalls(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoRecordAllCalls(enabled) }
+    }
+
+    fun setDtmfKeypadTones(enabled: Boolean) {
+        viewModelScope.launch { preferences.setDtmfKeypadTones(enabled) }
+    }
+
+    fun setHapticFeedback(enabled: Boolean) {
+        viewModelScope.launch { preferences.setHapticFeedback(enabled) }
+    }
+
+    fun setAudioQuality(quality: AudioQuality) {
+        viewModelScope.launch { preferences.setAudioQuality(quality) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { preferences.setDynamicColor(enabled) }
+    }
+
+    fun dismissPermissionBanner() {
+        viewModelScope.launch { preferences.setDismissPermissionBanner(true) }
+    }
+
+    fun setUpdateVersionJsonUrl(url: String) {
+        viewModelScope.launch {
+            preferences.setUpdateVersionJsonUrl(url)
+            _statusMessage.value = "GitHub update URL saved"
+        }
+    }
+
+    fun setAutoCheckUpdatesOnLaunch(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoCheckUpdatesOnLaunch(enabled) }
+    }
+
+    fun checkForUpdates(overrideUrl: String? = null, silentIfNoUrl: Boolean = false) {
+        viewModelScope.launch {
+            val url = overrideUrl?.trim()
+                ?: preferences.settingsFlow.first().updateVersionJsonUrl
+            appUpdateManager.checkForUpdates(url, silentIfNoUrl = silentIfNoUrl)
+        }
+    }
+
+    fun downloadUpdate(remote: RemoteAppVersion) {
+        viewModelScope.launch {
+            appUpdateManager.downloadUpdate(remote)
+        }
+    }
+
+    fun installUpdate(apkFile: File): Boolean {
+        return appUpdateManager.launchInstaller(apkFile)
+    }
+
+    fun buildInstallPermissionIntent(): Intent = appUpdateManager.buildInstallPermissionIntent()
+
+    fun dismissUpdateDialog() {
+        appUpdateManager.dismissDialog()
+    }
+
+    override fun onCleared() {
+        callLogObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
+        contactsObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
+        audioPlayerManager.stopAll()
+        super.onCleared()
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0",
+  "apkUrl": "",
+  "sha256": "",
+  "releaseNotes": "Initial release of SwiftDial with fast T9 dialing, silent contact-wise call recording, and inline playback controls.",
+  "publishedAt": "2026-12-20T00:00:00Z",
+  "mandatory": false
+}

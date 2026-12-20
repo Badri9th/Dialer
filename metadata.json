@@ -1,0 +1,6 @@
+{
+  "name": "SwiftDial",
+  "description": "Fast Material 3 Android dialer with silent contact-wise call recording and instant audio playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

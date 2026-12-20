@@ -1,0 +1,279 @@
+package com.example.data.repository
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.CallLog
+import android.provider.ContactsContract
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.example.data.local.CallRecordingDao
+import com.example.data.local.CallRecordingEntity
+import com.example.data.local.ContactRecordingRuleDao
+import com.example.data.local.ContactRecordingRuleEntity
+import com.example.data.model.CallDirection
+import com.example.data.model.CallLogEntry
+import com.example.data.model.DialerContact
+import com.example.data.model.RecordingUiItem
+import com.example.util.PhoneUtils
+import com.example.util.T9SearchEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class SwiftDialRepository(
+    private val context: Context,
+    private val ruleDao: ContactRecordingRuleDao,
+    private val recordingDao: CallRecordingDao,
+) {
+    val autoRecordRules: Flow<List<ContactRecordingRuleEntity>> = ruleDao.observeAllRules()
+
+    val autoRecordNumbers: Flow<Set<String>> = ruleDao.observeEnabledRules().map { list ->
+        list.map { it.normalizedNumber }.toSet()
+    }
+
+    val recordings: Flow<List<RecordingUiItem>> = recordingDao.observeAllRecordings().map { entities ->
+        entities.map { entity ->
+            RecordingUiItem(
+                id = entity.id,
+                phoneNumber = entity.phoneNumber,
+                normalizedNumber = entity.normalizedNumber,
+                contactName = entity.contactName,
+                filePath = entity.filePath,
+                durationMs = entity.durationMs,
+                fileSizeBytes = entity.fileSizeBytes,
+                createdAt = entity.createdAt,
+                callType = entity.callType,
+                audioSourceUsed = entity.audioSourceUsed,
+                isFavorite = entity.isFavorite,
+            )
+        }
+    }
+
+    suspend fun shouldAutoRecord(phoneNumber: String): Boolean {
+        val normalized = PhoneUtils.normalizeNumber(phoneNumber)
+        if (normalized.isEmpty()) return false
+        return ruleDao.isAutoRecordEnabled(normalized) == true
+    }
+
+    suspend fun setContactAutoRecord(
+        phoneNumber: String,
+        displayName: String,
+        enabled: Boolean,
+    ) {
+        val normalized = PhoneUtils.normalizeNumber(phoneNumber)
+        if (normalized.isEmpty()) return
+        ruleDao.upsertRule(
+            ContactRecordingRuleEntity(
+                normalizedNumber = normalized,
+                phoneNumber = phoneNumber,
+                displayName = displayName.ifBlank { phoneNumber },
+                autoRecord = enabled,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun saveRecording(entity: CallRecordingEntity): Long = withContext(Dispatchers.IO) {
+        recordingDao.insertRecording(entity)
+    }
+
+    suspend fun toggleRecordingFavorite(id: Long, favorite: Boolean) = withContext(Dispatchers.IO) {
+        recordingDao.updateFavorite(id, favorite)
+    }
+
+    suspend fun deleteRecording(item: RecordingUiItem) = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(item.filePath)
+            if (file.exists()) file.delete()
+        }
+        recordingDao.deleteRecordingById(item.id)
+    }
+
+    suspend fun deleteAllRecordings() = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "call_recordings")
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.delete() }
+            }
+        }
+        recordingDao.deleteAllRecordings()
+    }
+
+    fun buildShareRecordingIntent(item: RecordingUiItem): Intent? {
+        val file = File(item.filePath)
+        if (!file.exists()) return null
+        val authority = "${context.packageName}.fileprovider"
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, authority, file)
+        }.getOrNull() ?: return null
+
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "audio/mp4"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Call recording - ${item.contactName}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    suspend fun loadDeviceContacts(): List<DialerContact> = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext emptyList()
+        }
+
+        val result = mutableListOf<DialerContact>()
+        val seenNormalized = mutableSetOf<String>()
+
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.TYPE,
+            ContactsContract.CommonDataKinds.Phone.LABEL,
+            ContactsContract.CommonDataKinds.Phone.STARRED,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
+        )
+
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} COLLATE NOCASE ASC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
+                val numberIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val typeIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.TYPE)
+                val labelIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.LABEL)
+                val starredIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.STARRED)
+                val photoIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
+
+                while (cursor.moveToNext()) {
+                    val number = cursor.getString(numberIdx)?.trim().orEmpty()
+                    if (number.isEmpty()) continue
+                    val normalized = PhoneUtils.normalizeNumber(number)
+                    if (normalized.isEmpty() || !seenNormalized.add(normalized)) continue
+
+                    val name = cursor.getString(nameIdx)?.trim().orEmpty().ifEmpty { number }
+                    val typeInt = cursor.getInt(typeIdx)
+                    val customLabel = cursor.getString(labelIdx)
+                    val typeLabel = ContactsContract.CommonDataKinds.Phone
+                        .getTypeLabel(context.resources, typeInt, customLabel)
+                        .toString()
+
+                    result.add(
+                        DialerContact(
+                            id = cursor.getLong(idIdx),
+                            displayName = name,
+                            phoneNumber = number,
+                            normalizedNumber = normalized,
+                            phoneTypeLabel = typeLabel,
+                            isStarred = cursor.getInt(starredIdx) == 1,
+                            t9NameIndex = T9SearchEngine.toT9Digits(name),
+                            photoUri = cursor.getString(photoIdx),
+                        ),
+                    )
+                }
+            }
+        }.onFailure {
+            Log.e("SwiftDialRepository", "Error loading contacts: ${it.message}")
+        }
+
+        result
+    }
+
+    suspend fun loadCallLogs(limit: Int = 200): List<CallLogEntry> = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext emptyList()
+        }
+
+        val entries = mutableListOf<CallLogEntry>()
+        val projection = arrayOf(
+            CallLog.Calls._ID,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.TYPE,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION,
+        )
+
+        runCatching {
+            context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${CallLog.Calls.DATE} DESC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(CallLog.Calls._ID)
+                val numberIdx = cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
+                val nameIdx = cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
+                val typeIdx = cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE)
+                val dateIdx = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
+                val durationIdx = cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)
+
+                var count = 0
+                while (cursor.moveToNext() && count < limit) {
+                    val number = cursor.getString(numberIdx)?.trim().orEmpty()
+                    val type = when (cursor.getInt(typeIdx)) {
+                        CallLog.Calls.INCOMING_TYPE -> CallDirection.INCOMING
+                        CallLog.Calls.OUTGOING_TYPE -> CallDirection.OUTGOING
+                        CallLog.Calls.MISSED_TYPE -> CallDirection.MISSED
+                        CallLog.Calls.REJECTED_TYPE -> CallDirection.REJECTED
+                        CallLog.Calls.BLOCKED_TYPE -> CallDirection.BLOCKED
+                        else -> CallDirection.INCOMING
+                    }
+                    entries.add(
+                        CallLogEntry(
+                            id = cursor.getLong(idIdx),
+                            phoneNumber = number.ifEmpty { "Unknown" },
+                            normalizedNumber = PhoneUtils.normalizeNumber(number),
+                            cachedName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() },
+                            direction = type,
+                            timestampMs = cursor.getLong(dateIdx),
+                            durationSeconds = cursor.getLong(durationIdx).coerceAtLeast(0L),
+                        ),
+                    )
+                    count++
+                }
+            }
+        }.onFailure {
+            Log.e("SwiftDialRepository", "Error loading call logs: ${it.message}")
+        }
+
+        entries
+    }
+
+    suspend fun lookupContactName(phoneNumber: String): String? = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext null
+        }
+        val uri = ContactsContract.PhoneLookup.CONTENT_FILTER_URI
+            .buildUpon()
+            .appendPath(phoneNumber)
+            .build()
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+}

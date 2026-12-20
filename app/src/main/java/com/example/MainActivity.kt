@@ -88,7 +88,7 @@ import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.KeypadScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.RecordingsScreen
-import com.example.ui.screens.SettingsSheet
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VoiceClipRecorderSheet
 import com.example.ui.theme.CallAcceptEmerald
 import com.example.ui.theme.SwiftDialTheme
@@ -122,6 +122,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CallStateManager.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        CallStateManager.isAppInForeground = false
+        super.onStop()
     }
 
     override fun onResume() {
@@ -517,7 +527,39 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
             }
         }
 
-        // Full-screen smooth active call overlay
+        // Full-screen modern Settings screen
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            SettingsScreen(
+                settings = settings,
+                permissions = permissions,
+                updateState = updateState,
+                recordingCount = allRecordings.size,
+                totalStorageBytes = totalStorageBytes,
+                onGrantPermissions = launchPermissions,
+                onGrantInstallPermission = launchInstallPermission,
+                onSetDefaultDialer = launchDefaultDialer,
+                onThemeModeChange = viewModel::setThemeMode,
+                onAutoRecordAllChange = viewModel::setAutoRecordAllCalls,
+                onAutoAnswerChange = viewModel::setAutoAnswerEnabled,
+                onAutoAnswerDelayChange = viewModel::setAutoAnswerDelaySeconds,
+                onBackgroundPopupChange = viewModel::setBackgroundCallPopupEnabled,
+                onDtmfTonesChange = viewModel::setDtmfKeypadTones,
+                onHapticsChange = viewModel::setHapticFeedback,
+                onAudioQualityChange = viewModel::setAudioQuality,
+                onDynamicColorChange = viewModel::setDynamicColor,
+                onUpdateUrlChange = viewModel::setUpdateVersionJsonUrl,
+                onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdatesOnLaunch,
+                onCheckForUpdates = { url -> viewModel.checkForUpdates(overrideUrl = url, silentIfNoUrl = false) },
+                onDeleteAllRecordings = viewModel::deleteAllRecordings,
+                onBack = { viewModel.setShowSettings(false) },
+            )
+        }
+
+        // Full-screen smooth active call overlay (always above Settings)
         AnimatedVisibility(
             visible = activeCallState.hasCall && !activeCallState.isScreenMinimized,
             enter = fadeIn(),
@@ -566,31 +608,6 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
             onStartRecording = viewModel::startVoiceClipRecording,
             onStopAndSave = viewModel::stopAndSaveVoiceClip,
             onDismiss = { viewModel.setShowVoiceClipDialog(false) },
-        )
-    }
-
-    // Settings sheet
-    if (showSettings) {
-        SettingsSheet(
-            settings = settings,
-            permissions = permissions,
-            updateState = updateState,
-            recordingCount = allRecordings.size,
-            totalStorageBytes = totalStorageBytes,
-            onGrantPermissions = launchPermissions,
-            onGrantInstallPermission = launchInstallPermission,
-            onSetDefaultDialer = launchDefaultDialer,
-            onThemeModeChange = viewModel::setThemeMode,
-            onAutoRecordAllChange = viewModel::setAutoRecordAllCalls,
-            onDtmfTonesChange = viewModel::setDtmfKeypadTones,
-            onHapticsChange = viewModel::setHapticFeedback,
-            onAudioQualityChange = viewModel::setAudioQuality,
-            onDynamicColorChange = viewModel::setDynamicColor,
-            onUpdateUrlChange = viewModel::setUpdateVersionJsonUrl,
-            onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdatesOnLaunch,
-            onCheckForUpdates = { url -> viewModel.checkForUpdates(overrideUrl = url, silentIfNoUrl = false) },
-            onDeleteAllRecordings = viewModel::deleteAllRecordings,
-            onDismiss = { viewModel.setShowSettings(false) },
         )
     }
 

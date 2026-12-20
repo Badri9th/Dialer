@@ -33,6 +33,9 @@ data class DialerSettings(
     val dismissPermissionBanner: Boolean = false,
     val updateVersionJsonUrl: String = "",
     val autoCheckUpdatesOnLaunch: Boolean = true,
+    val autoAnswerEnabled: Boolean = false,
+    val autoAnswerDelaySeconds: Int = 3,
+    val backgroundCallPopupEnabled: Boolean = true,
 )
 
 class AppPreferences(private val context: Context) {
@@ -46,6 +49,9 @@ class AppPreferences(private val context: Context) {
         val DISMISS_PERMISSION_BANNER = booleanPreferencesKey("dismiss_permission_banner")
         val UPDATE_VERSION_JSON_URL = stringPreferencesKey("update_version_json_url")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val AUTO_ANSWER_ENABLED = booleanPreferencesKey("auto_answer_enabled")
+        val AUTO_ANSWER_DELAY_SEC = androidx.datastore.preferences.core.intPreferencesKey("auto_answer_delay_sec")
+        val BACKGROUND_CALL_POPUP = booleanPreferencesKey("background_call_popup")
     }
 
     val settingsFlow: Flow<DialerSettings> = context.dataStore.data.map { prefs ->
@@ -61,6 +67,9 @@ class AppPreferences(private val context: Context) {
             dismissPermissionBanner = prefs[Keys.DISMISS_PERMISSION_BANNER] ?: false,
             updateVersionJsonUrl = prefs[Keys.UPDATE_VERSION_JSON_URL] ?: "",
             autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            autoAnswerEnabled = prefs[Keys.AUTO_ANSWER_ENABLED] ?: false,
+            autoAnswerDelaySeconds = prefs[Keys.AUTO_ANSWER_DELAY_SEC] ?: 3,
+            backgroundCallPopupEnabled = prefs[Keys.BACKGROUND_CALL_POPUP] ?: true,
         )
     }
 
@@ -98,5 +107,17 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setAutoCheckUpdatesOnLaunch(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setAutoAnswerEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_ANSWER_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoAnswerDelaySeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.AUTO_ANSWER_DELAY_SEC] = seconds.coerceIn(0, 10) }
+    }
+
+    suspend fun setBackgroundCallPopupEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BACKGROUND_CALL_POPUP] = enabled }
     }
 }

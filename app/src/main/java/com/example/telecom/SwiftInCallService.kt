@@ -11,14 +11,21 @@ import android.telecom.InCallService
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.SwiftDialApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class SwiftInCallService : InCallService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val callCallback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
             super.onStateChanged(call, state)
             CallStateManager.onCallStateChanged(call, state)
-            updateForegroundNotification()
+            updateForegroundNotification(useFullScreenIntent = false)
         }
     }
 
@@ -31,14 +38,26 @@ class SwiftInCallService : InCallService() {
         super.onCallAdded(call)
         call.registerCallback(callCallback)
         CallStateManager.onCallAdded(call)
-        updateForegroundNotification()
 
-        // Bring up our ultra-fast in-call UI smoothly without any audio prompts.
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_OPEN_ACTIVE_CALL, true)
+        val state = CallStateManager.callState.value
+        val isIncoming = state.phase == ActiveCallPhase.RINGING
+
+        serviceScope.launch {
+            val popupEnabled = SwiftDialApplication.instance.preferences.settingsFlow.first().backgroundCallPopupEnabled
+            val shouldPopFullScreen = !isIncoming || CallStateManager.isAppInForeground || !popupEnabled
+
+            updateForegroundNotification(useFullScreenIntent = shouldPopFullScreen && !CallStateManager.isAppInForeground)
+
+            // When user is in another app and background call pop-up is enabled, keep them in their app
+            // and let the heads-up notification show Pick up / Hang up (then Speaker / Hang up after answer).
+            if (shouldPopFullScreen) {
+                val intent = Intent(this@SwiftInCallService, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_OPEN_ACTIVE_CALL, true)
+                }
+                runCatching { startActivity(intent) }
+            }
         }
-        runCatching { startActivity(intent) }
     }
 
     override fun onCallRemoved(call: Call) {
@@ -60,23 +79,15 @@ class SwiftInCallService : InCallService() {
         super.onDestroy()
     }
 
-    private fun updateForegroundNotification() {
+    private fun updateForegroundNotification(useFullScreenIntent: Boolean) {
         val state = CallStateManager.callState.value
         if (!state.hasCall) return
-        val statusLabel = when (state.phase) {
-            ActiveCallPhase.RINGING -> "Incoming call"
-            ActiveCallPhase.DIALING -> "Dialing..."
-            ActiveCallPhase.ACTIVE -> "Ongoing call"
-            ActiveCallPhase.HOLDING -> "On hold"
-            ActiveCallPhase.DISCONNECTED -> "Ending call"
-            ActiveCallPhase.IDLE -> "Call"
-        }
         val isRecording = SwiftDialApplication.instance.recorderManager.state.value.isRecording
         val notification = CallNotificationHelper.buildCallNotification(
             context = this,
-            displayName = state.contactName,
-            statusLabel = statusLabel,
+            callState = state,
             isRecording = isRecording,
+            useFullScreenIntent = useFullScreenIntent,
         )
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

@@ -4,7 +4,15 @@ import android.os.SystemClock
 import android.telecom.CallAudioState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,17 +25,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -53,8 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +79,6 @@ import com.example.telecom.ActiveCallUiState
 import com.example.telecom.CallStateManager
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.PulsingRecordDot
-import com.example.ui.theme.ActiveCallSurface
 import com.example.ui.theme.CallAcceptEmerald
 import com.example.ui.theme.CallEndCrimson
 import com.example.ui.theme.RecordDotRed
@@ -83,33 +94,49 @@ fun ActiveCallScreen(
     BackHandler(onBack = onMinimize)
     var showDtmfPad by remember { mutableStateOf(false) }
 
+    val isRinging = callState.phase == ActiveCallPhase.RINGING
+    val isDialing = callState.phase == ActiveCallPhase.DIALING
     val isSpeaker = callState.audioRoute == CallAudioState.ROUTE_SPEAKER
     val isBluetooth = callState.audioRoute == CallAudioState.ROUTE_BLUETOOTH
     val hasBluetooth = (callState.supportedRoutes and CallAudioState.ROUTE_BLUETOOTH) != 0
 
+    val ambientTint = when {
+        recordingState.isRecording -> RecordDotRed
+        isRinging -> CallAcceptEmerald
+        else -> Color(0xFF3B82F6)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF0E172A),
-                        ActiveCallSurface,
-                        Color(0xFF070A0F),
-                    ),
-                ),
-            )
+            .background(Color(0xFF080A0F))
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        // Subtle ambient radial halo behind caller avatar
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        ambientTint.copy(alpha = if (isRinging) 0.18f else 0.12f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(size.width / 2f, size.height * 0.30f),
+                    radius = size.minDimension * 0.72f,
+                ),
+                center = Offset(size.width / 2f, size.height * 0.30f),
+                radius = size.minDimension * 0.72f,
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 24.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Top bar: minimize & silent recording pill
+            // Minimal top bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -122,26 +149,31 @@ fun ActiveCallScreen(
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = "Minimize call screen",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(30.dp),
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(28.dp),
                     )
                 }
 
                 AnimatedVisibility(visible = recordingState.isRecording) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = RecordDotRed.copy(alpha = 0.2f),
+                        color = RecordDotRed.copy(alpha = 0.18f),
+                        modifier = Modifier.border(
+                            width = 1.dp,
+                            color = RecordDotRed.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(50),
+                        ),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            PulsingRecordDot(size = 8.dp)
+                            PulsingRecordDot(size = 7.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "REC ${PhoneUtils.formatDuration(recordingState.elapsedMs)} · Silent",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFFFFB4C0),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFFC2CC),
                             )
                         }
                     }
@@ -150,20 +182,36 @@ fun ActiveCallScreen(
                 Spacer(modifier = Modifier.size(48.dp))
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(34.dp))
 
-            ContactAvatar(
-                name = callState.contactName,
-                fallbackNumber = callState.phoneNumber,
-                size = 96.dp,
-                showAutoRecordDot = recordingState.isRecording || callState.isAutoRecordMatched,
-            )
+            // Caller avatar with subtle minimal breathing ring during ringing/dialing
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(164.dp),
+            ) {
+                if (isRinging || isDialing) {
+                    BreathingHaloRing(
+                        color = if (isRinging) CallAcceptEmerald else Color(0xFF60A5FA),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                ContactAvatar(
+                    name = callState.contactName,
+                    fallbackNumber = callState.phoneNumber,
+                    size = 98.dp,
+                    showAutoRecordDot = recordingState.isRecording || callState.isAutoRecordMatched,
+                )
+            }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
 
             Text(
                 text = callState.contactName.ifBlank { callState.phoneNumber.ifBlank { "Active Call" } },
-                style = MaterialTheme.typography.displayMedium.copy(color = Color.White),
+                style = MaterialTheme.typography.displayMedium.copy(
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = (-0.5).sp,
+                ),
                 textAlign = TextAlign.Center,
             )
 
@@ -173,9 +221,10 @@ fun ActiveCallScreen(
                 Text(
                     text = callState.phoneNumber,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.65f),
+                    color = Color.White.copy(alpha = 0.56f),
+                    letterSpacing = 0.8.sp,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
             }
 
             CallPhaseTimer(
@@ -183,164 +232,336 @@ fun ActiveCallScreen(
                 connectedAtElapsedMs = callState.connectedAtElapsedMs,
             )
 
+            // Auto-answer countdown pill with instant Cancel action
+            AnimatedVisibility(visible = isRinging && callState.autoAnswerRemainingSec != null) {
+                val sec = callState.autoAnswerRemainingSec ?: 0
+                Spacer(Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = CallAcceptEmerald.copy(alpha = 0.16f),
+                    modifier = Modifier.border(
+                        width = 1.dp,
+                        color = CallAcceptEmerald.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(50),
+                    ),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    ) {
+                        Text(
+                            text = "Auto-picking up in ${sec}s",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFBBF7D0),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable { CallStateManager.cancelAutoAnswer() }
+                                .testTag("active_call_cancel_auto_answer_button"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Cancel auto answer",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Cancel", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.weight(1f))
 
-            if (showDtmfPad) {
+            if (isRinging) {
+                // Ultra-minimal modern Pick up & Hang up dock
+                IncomingCallActionDock(
+                    onHangUp = { CallStateManager.declineOrEndCall() },
+                    onPickUp = { CallStateManager.answerCall() },
+                )
+            } else if (showDtmfPad) {
                 InCallDtmfPad(
                     onDigitDown = { CallStateManager.playDtmf(it) },
                     onDigitUp = { CallStateManager.stopDtmf() },
                     onClose = { showDtmfPad = false },
                 )
                 Spacer(Modifier.height(20.dp))
-            } else if (callState.phase != ActiveCallPhase.RINGING) {
-                // Crisp 2x3 action control grid
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        CallControlButton(
-                            icon = if (callState.isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                            label = "Mute",
-                            isActive = callState.isMuted,
-                            onClick = { CallStateManager.toggleMute() },
-                            modifier = Modifier.testTag("active_call_mute_button"),
-                        )
-                        CallControlButton(
-                            icon = Icons.Filled.Dialpad,
-                            label = "Keypad",
-                            isActive = showDtmfPad,
-                            onClick = { showDtmfPad = true },
-                            modifier = Modifier.testTag("active_call_keypad_button"),
-                        )
-                        CallControlButton(
-                            icon = Icons.Filled.VolumeUp,
-                            label = "Speaker",
-                            isActive = isSpeaker,
-                            onClick = { CallStateManager.toggleSpeaker() },
-                            modifier = Modifier.testTag("active_call_speaker_button"),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        val isHeld = callState.phase == ActiveCallPhase.HOLDING
-                        CallControlButton(
-                            icon = if (isHeld) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                            label = if (isHeld) "Resume" else "Hold",
-                            isActive = isHeld,
-                            onClick = { CallStateManager.toggleHold() },
-                            modifier = Modifier.testTag("active_call_hold_button"),
-                        )
-                        CallControlButton(
-                            icon = if (recordingState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
-                            label = if (recordingState.isRecording) "Stop Rec" else "Record",
-                            isActive = recordingState.isRecording,
-                            activeColor = RecordDotRed,
-                            onClick = { CallStateManager.toggleCallRecording() },
-                            modifier = Modifier.testTag("active_call_record_button"),
-                        )
-                        if (hasBluetooth) {
-                            CallControlButton(
-                                icon = Icons.Filled.BluetoothAudio,
-                                label = "Bluetooth",
-                                isActive = isBluetooth,
-                                onClick = {
-                                    val next = if (isBluetooth) {
-                                        CallAudioState.ROUTE_EARPIECE
-                                    } else {
-                                        CallAudioState.ROUTE_BLUETOOTH
-                                    }
-                                    CallStateManager.selectAudioRoute(next)
-                                },
-                                modifier = Modifier.testTag("active_call_bluetooth_button"),
-                            )
-                        } else {
-                            Spacer(Modifier.size(72.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(34.dp))
-            }
-
-            // Primary call termination / answer controls
-            if (callState.phase == ActiveCallPhase.RINGING) {
-                Row(
+                HangUpPillButton(onClick = { CallStateManager.declineOrEndCall() })
+            } else {
+                // Sleek translucent 2x3 control dock
+                Surface(
+                    shape = RoundedCornerShape(30.dp),
+                    color = Color.White.copy(alpha = 0.06f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .border(
+                            width = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(30.dp),
+                        ),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Surface(
-                            shape = CircleShape,
-                            color = CallEndCrimson,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .clickable { CallStateManager.declineOrEndCall() }
-                                .testTag("active_call_decline_button"),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 22.dp, horizontal = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.CallEnd, contentDescription = "Decline call", tint = Color.White, modifier = Modifier.size(30.dp))
+                            CallControlButton(
+                                icon = if (callState.isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                label = "Mute",
+                                isActive = callState.isMuted,
+                                onClick = { CallStateManager.toggleMute() },
+                                modifier = Modifier.testTag("active_call_mute_button"),
+                            )
+                            CallControlButton(
+                                icon = Icons.Filled.Dialpad,
+                                label = "Keypad",
+                                isActive = false,
+                                onClick = { showDtmfPad = true },
+                                modifier = Modifier.testTag("active_call_keypad_button"),
+                            )
+                            CallControlButton(
+                                icon = Icons.Filled.VolumeUp,
+                                label = "Speaker",
+                                isActive = isSpeaker,
+                                onClick = { CallStateManager.toggleSpeaker() },
+                                modifier = Modifier.testTag("active_call_speaker_button"),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            val isHeld = callState.phase == ActiveCallPhase.HOLDING
+                            CallControlButton(
+                                icon = if (isHeld) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                label = if (isHeld) "Resume" else "Hold",
+                                isActive = isHeld,
+                                onClick = { CallStateManager.toggleHold() },
+                                modifier = Modifier.testTag("active_call_hold_button"),
+                            )
+                            CallControlButton(
+                                icon = if (recordingState.isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
+                                label = if (recordingState.isRecording) "Stop Rec" else "Record",
+                                isActive = recordingState.isRecording,
+                                activeColor = RecordDotRed,
+                                onClick = { CallStateManager.toggleCallRecording() },
+                                modifier = Modifier.testTag("active_call_record_button"),
+                            )
+                            if (hasBluetooth) {
+                                CallControlButton(
+                                    icon = Icons.Filled.BluetoothAudio,
+                                    label = "Bluetooth",
+                                    isActive = isBluetooth,
+                                    onClick = {
+                                        val next = if (isBluetooth) {
+                                            CallAudioState.ROUTE_EARPIECE
+                                        } else {
+                                            CallAudioState.ROUTE_BLUETOOTH
+                                        }
+                                        CallStateManager.selectAudioRoute(next)
+                                    },
+                                    modifier = Modifier.testTag("active_call_bluetooth_button"),
+                                )
+                            } else {
+                                Spacer(Modifier.size(68.dp))
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text("Decline", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Surface(
-                            shape = CircleShape,
-                            color = CallAcceptEmerald,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .clickable { CallStateManager.answerCall() }
-                                .testTag("active_call_answer_button"),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.Call, contentDescription = "Answer call", tint = Color.White, modifier = Modifier.size(30.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text("Answer", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
                     }
                 }
-            } else {
-                Surface(
-                    shape = CircleShape,
-                    color = CallEndCrimson,
-                    modifier = Modifier
-                        .width(124.dp)
-                        .height(68.dp)
-                        .clip(CircleShape)
-                        .clickable { CallStateManager.declineOrEndCall() }
-                        .testTag("active_call_end_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.CallEnd,
-                            contentDescription = "End call",
-                            tint = Color.White,
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
-                }
+
+                Spacer(Modifier.height(26.dp))
+                HangUpPillButton(onClick = { CallStateManager.declineOrEndCall() })
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
         }
     }
 }
 
-/**
- * Isolated composable so the 1-second timer tick only recomposes this tiny text node.
- */
+@Composable
+private fun BreathingHaloRing(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "call_halo")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "call_halo_progress",
+    )
+    Canvas(modifier = modifier) {
+        val baseRadius = size.minDimension * 0.30f
+        val maxRadius = size.minDimension * 0.49f
+        val r1 = baseRadius + (maxRadius - baseRadius) * progress
+        val a1 = (1f - progress) * 0.45f
+        val p2 = (progress + 0.5f) % 1f
+        val r2 = baseRadius + (maxRadius - baseRadius) * p2
+        val a2 = (1f - p2) * 0.30f
+
+        drawCircle(
+            color = color.copy(alpha = a1),
+            radius = r1,
+            style = Stroke(width = 1.5.dp.toPx()),
+        )
+        drawCircle(
+            color = color.copy(alpha = a2),
+            radius = r2,
+            style = Stroke(width = 1.2.dp.toPx()),
+        )
+    }
+}
+
+@Composable
+private fun IncomingCallActionDock(
+    onHangUp: () -> Unit,
+    onPickUp: () -> Unit,
+) {
+    val pulse = rememberInfiniteTransition(label = "pickup_pulse")
+    val scale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pickup_pulse_scale",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(44.dp),
+            color = Color.White.copy(alpha = 0.06f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(44.dp),
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = CallEndCrimson,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onHangUp)
+                            .testTag("active_call_decline_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.CallEnd,
+                                contentDescription = "Hang up call",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Hang up",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.8f),
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = CallAcceptEmerald,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .scale(scale)
+                            .clip(CircleShape)
+                            .clickable(onClick = onPickUp)
+                            .testTag("active_call_answer_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = "Pick up call",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Pick up",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFFBBF7D0),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HangUpPillButton(onClick: () -> Unit) {
+    Surface(
+        shape = CircleShape,
+        color = CallEndCrimson,
+        modifier = Modifier
+            .width(136.dp)
+            .height(66.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag("active_call_end_button"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.CallEnd,
+                contentDescription = "Hang up call",
+                tint = Color.White,
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "End",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+            )
+        }
+    }
+}
+
 @Composable
 private fun CallPhaseTimer(
     phase: ActiveCallPhase,
@@ -358,7 +579,7 @@ private fun CallPhaseTimer(
     }
 
     val label = when (phase) {
-        ActiveCallPhase.RINGING -> "Incoming call..."
+        ActiveCallPhase.RINGING -> "Incoming call"
         ActiveCallPhase.DIALING -> "Calling..."
         ActiveCallPhase.HOLDING -> "On hold"
         ActiveCallPhase.DISCONNECTED -> "Call ended"
@@ -366,14 +587,20 @@ private fun CallPhaseTimer(
         ActiveCallPhase.IDLE -> ""
     }
 
-    Text(
-        text = label,
-        style = MaterialTheme.typography.titleMedium.copy(
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.8.sp,
-        ),
-        color = Color.White.copy(alpha = 0.78f),
-    )
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Color.White.copy(alpha = 0.08f),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.8.sp,
+            ),
+            color = Color.White.copy(alpha = 0.88f),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+    }
 }
 
 @Composable
@@ -391,9 +618,9 @@ private fun CallControlButton(
     ) {
         Surface(
             shape = CircleShape,
-            color = if (isActive) activeColor else Color.White.copy(alpha = 0.12f),
+            color = if (isActive) activeColor else Color.White.copy(alpha = 0.10f),
             modifier = Modifier
-                .size(64.dp)
+                .size(62.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onClick),
         ) {
@@ -402,7 +629,7 @@ private fun CallControlButton(
                     imageVector = icon,
                     contentDescription = label,
                     tint = if (isActive && activeColor == Color.White) Color(0xFF0F172A) else Color.White,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             }
         }
@@ -410,7 +637,7 @@ private fun CallControlButton(
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = Color.White.copy(alpha = 0.82f),
+            color = Color.White.copy(alpha = 0.78f),
         )
     }
 }
@@ -437,9 +664,9 @@ private fun InCallDtmfPad(
                 row.forEach { digit ->
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.12f),
+                        color = Color.White.copy(alpha = 0.10f),
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(62.dp)
                             .clip(CircleShape)
                             .clickable {
                                 onDigitDown(digit)
@@ -459,7 +686,7 @@ private fun InCallDtmfPad(
         }
         Surface(
             shape = RoundedCornerShape(50),
-            color = Color.White.copy(alpha = 0.14f),
+            color = Color.White.copy(alpha = 0.12f),
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(50))

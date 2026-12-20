@@ -97,6 +97,11 @@
             </intent-filter>
         </service>
 
+        <!-- Handles Pick up, Hang up, Speaker, and Cancel Auto-Answer from call notifications -->
+        <receiver
+            android:name=".telecom.CallActionReceiver"
+            android:exported="false" />
+
         <!-- Safe FileProvider for sharing recordings without broad storage permissions -->
         <provider
             android:name="androidx.core.content.FileProvider"

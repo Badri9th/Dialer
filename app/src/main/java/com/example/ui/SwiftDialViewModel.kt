@@ -595,6 +595,18 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
         appUpdateManager.dismissDialog()
     }
 
+    fun setAutoAnswerEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoAnswerEnabled(enabled) }
+    }
+
+    fun setAutoAnswerDelaySeconds(seconds: Int) {
+        viewModelScope.launch { preferences.setAutoAnswerDelaySeconds(seconds) }
+    }
+
+    fun setBackgroundCallPopupEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setBackgroundCallPopupEnabled(enabled) }
+    }
+
     override fun onCleared() {
         callLogObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
         contactsObserver?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }

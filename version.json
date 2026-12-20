@@ -1,9 +1,9 @@
 {
   "versionCode": 1,
   "versionName": "1.0",
-  "apkUrl": "",
-  "sha256": "",
-  "releaseNotes": "Initial release of SwiftDial with fast T9 dialing, silent contact-wise call recording, and inline playback controls.",
-  "publishedAt": "2026-12-20T00:00:00Z",
+  "apkUrl": "https://github.com/Badri9th/Dialer/releases/download/v1.0/SwiftDial-v1.0.apk",
+  "sha256": "29f6c3055730ed39e18632ceb868386c53ee05c5b29c1e60f2a4550b166c0619",
+  "releaseNotes": "ci: fix release workflow git push conflicts and add asset",
+  "publishedAt": "2026-12-20T18:26:34Z",
   "mandatory": false
 }

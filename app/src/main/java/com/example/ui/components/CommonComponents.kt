@@ -6,9 +6,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -324,6 +329,7 @@ fun RecordingWaveformBars(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecordingCard(
     recording: RecordingUiItem,
@@ -335,6 +341,10 @@ fun RecordingCard(
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onOpenContact: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isCurrent = playbackState.activeRecordingId == recording.id
@@ -345,17 +355,34 @@ fun RecordingCard(
     var confirmDelete by remember { mutableStateOf(false) }
 
     val cardBg by animateColorAsState(
-        targetValue = if (isCurrent) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+        targetValue = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            isCurrent -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
         label = "rec_card_bg",
     )
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (onLongPress != null || isSelectionMode) {
+                    Modifier.combinedClickable(
+                        onClick = {
+                            if (isSelectionMode) {
+                                onToggleSelect?.invoke()
+                            }
+                        },
+                        onLongClick = { onLongPress?.invoke() },
+                    )
+                } else {
+                    Modifier
+                },
+            ),
         shape = RoundedCornerShape(18.dp),
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         colors = CardDefaults.cardColors(containerColor = cardBg),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -363,26 +390,38 @@ fun RecordingCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onPlayPause)
-                        .testTag("recording_play_button_${recording.id}"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause recording" else "Play recording",
-                            tint = if (isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(26.dp),
-                        )
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect?.invoke() },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MaterialTheme.colorScheme.primary,
+                        ),
+                        modifier = Modifier.testTag("recording_checkbox_${recording.id}"),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onPlayPause)
+                            .testTag("recording_play_button_${recording.id}"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause recording" else "Play recording",
+                                tint = if (isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
                     }
-                }
 
-                Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(12.dp))
+                }
 
                 Column(
                     modifier = Modifier

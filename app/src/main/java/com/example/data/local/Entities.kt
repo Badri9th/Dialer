@@ -33,3 +33,20 @@ data class CallRecordingEntity(
     val audioSourceUsed: String = "VOICE_COMMUNICATION",
     val isFavorite: Boolean = false,
 )
+
+@Entity(tableName = "blocked_numbers")
+data class BlockedNumberEntity(
+    @PrimaryKey val normalizedNumber: String,
+    val phoneNumber: String,
+    val displayName: String,
+    val blockedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "speed_dials")
+data class SpeedDialEntity(
+    @PrimaryKey val digit: Int, // 2..9
+    val normalizedNumber: String,
+    val phoneNumber: String,
+    val displayName: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+)

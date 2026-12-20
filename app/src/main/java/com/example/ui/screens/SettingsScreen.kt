@@ -51,7 +51,15 @@ import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhoneCallback
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,10 +101,16 @@ import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.data.local.AudioQuality
 import com.example.data.local.DialerSettings
+import com.example.data.local.PrefixMode
+import com.example.data.local.RecordingSourceStrategy
+import com.example.data.local.SpeakerFallbackMode
 import com.example.data.local.ThemeMode
+import com.example.data.model.CountryDialCodes
 import com.example.data.model.PermissionsStatus
+import com.example.data.model.SimAccountInfo
 import com.example.ui.components.PulsingRecordDot
 import com.example.ui.theme.CallAcceptEmerald
+import com.example.ui.theme.CallEndCrimson
 import com.example.ui.theme.CallMissedAmber
 import com.example.ui.theme.RecordDotRed
 import com.example.update.UpdateCheckState
@@ -108,6 +122,9 @@ fun SettingsScreen(
     settings: DialerSettings,
     permissions: PermissionsStatus,
     updateState: UpdateCheckState,
+    simAccounts: List<SimAccountInfo>,
+    blockedCount: Int,
+    speedDialCount: Int,
     recordingCount: Int,
     totalStorageBytes: Long,
     onGrantPermissions: () -> Unit,
@@ -119,21 +136,42 @@ fun SettingsScreen(
     onAutoAnswerDelayChange: (Int) -> Unit,
     onBackgroundPopupChange: (Boolean) -> Unit,
     onTestIncomingCall: () -> Unit,
+    onPreferredSimChange: (String) -> Unit,
+    onOpenBlockedNumbers: () -> Unit,
+    onOpenSpeedDials: () -> Unit,
+    onAutoPrefixEnabledChange: (Boolean) -> Unit,
+    onOpenCountryPicker: () -> Unit,
+    onPrefixModeChange: (PrefixMode) -> Unit,
+    onCustomPrefixChange: (String) -> Unit,
     onDtmfTonesChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onAudioQualityChange: (AudioQuality) -> Unit,
+    accessibilityHelperEnabled: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRecordingSourceStrategyChange: (RecordingSourceStrategy) -> Unit,
+    onSpeakerFallbackModeChange: (SpeakerFallbackMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
-    onUpdateUrlChange: (String) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit,
-    onCheckForUpdates: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
     onDeleteAllRecordings: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
 
     var confirmClearAll by remember { mutableStateOf(false) }
+    var showAccessibilityGuide by remember { mutableStateOf(false) }
     var permissionsExpanded by remember { mutableStateOf(!permissions.allCoreGranted) }
-    var urlDraft by remember(settings.updateVersionJsonUrl) { mutableStateOf(settings.updateVersionJsonUrl) }
+    var customPrefixDraft by remember(settings.customPrefix) { mutableStateOf(settings.customPrefix) }
+    val selectedCountry = remember(settings.prefixCountryIso) {
+        CountryDialCodes.byIso(settings.prefixCountryIso)
+    }
+    val activePrefix = remember(settings, selectedCountry) {
+        when (settings.prefixMode) {
+            PrefixMode.COUNTRY_CODE -> selectedCountry.callingCode
+            PrefixMode.TRUNK_ZERO -> selectedCountry.trunkPrefix.ifEmpty { "0" }
+            PrefixMode.CUSTOM -> settings.customPrefix.trim()
+        }
+    }
 
     val grantedCount = listOf(
         permissions.hasCallPhone,
@@ -437,6 +475,184 @@ fun SettingsScreen(
                                     }
                                 },
                             )
+
+                            if (simAccounts.size >= 2) {
+                                InsetDivider()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconBadge(
+                                            icon = Icons.Filled.SimCard,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = "Default Calling SIM",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                            )
+                                            Text(
+                                                text = "Ask every time or always dial with one SIM",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    val simOptions = remember(simAccounts) {
+                                        listOf(DialerSettings.PREF_SIM_ASK to "Ask") +
+                                            simAccounts.map { it.id to "SIM ${it.slotNumber}" }
+                                    }
+                                    SegmentedPillSelector(
+                                        options = simOptions,
+                                        selected = settings.preferredSimId,
+                                        onSelect = onPreferredSimChange,
+                                    )
+                                }
+                            }
+
+                            InsetDivider()
+
+                            SettingsActionRow(
+                                icon = Icons.Filled.Block,
+                                iconTint = CallEndCrimson,
+                                title = "Blocked Numbers",
+                                subtitle = "Reject calls silently without ringing",
+                                onClick = onOpenBlockedNumbers,
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        StatusPill(
+                                            text = blockedCount.toString(),
+                                            tint = if (blockedCount > 0) CallEndCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.ChevronRight,
+                                            contentDescription = "Manage blocked numbers",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                            )
+
+                            InsetDivider()
+
+                            SettingsActionRow(
+                                icon = Icons.Filled.Speed,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                title = "Speed Dial Keys (2–9)",
+                                subtitle = "Long-press keypad digits to call instantly",
+                                onClick = onOpenSpeedDials,
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        StatusPill(
+                                            text = "$speedDialCount/8",
+                                            tint = if (speedDialCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.ChevronRight,
+                                            contentDescription = "Manage speed dial keys",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                            )
+
+                            InsetDivider()
+
+                            SettingsSwitchRow(
+                                icon = Icons.Filled.Public,
+                                iconTint = Color(0xFF0284C7),
+                                title = "Auto-prefix dialing",
+                                subtitle = "Add country code or 0 on call if missing",
+                                checked = settings.autoPrefixEnabled,
+                                onCheckedChange = onAutoPrefixEnabledChange,
+                                testTag = "settings_auto_prefix_switch",
+                            )
+
+                            AnimatedVisibility(visible = settings.autoPrefixEnabled) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(onClick = onOpenCountryPicker)
+                                            .testTag("settings_prefix_country_button"),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Country",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = "${selectedCountry.iso} · ${selectedCountry.name} (${selectedCountry.callingCode})",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.ChevronRight,
+                                                contentDescription = "Choose country",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+
+                                    SegmentedPillSelector(
+                                        options = listOf(
+                                            PrefixMode.COUNTRY_CODE to selectedCountry.callingCode,
+                                            PrefixMode.TRUNK_ZERO to (selectedCountry.trunkPrefix.ifEmpty { "0" }),
+                                            PrefixMode.CUSTOM to "Custom",
+                                        ),
+                                        selected = settings.prefixMode,
+                                        onSelect = onPrefixModeChange,
+                                    )
+
+                                    if (settings.prefixMode == PrefixMode.CUSTOM) {
+                                        OutlinedTextField(
+                                            value = customPrefixDraft,
+                                            onValueChange = {
+                                                customPrefixDraft = it
+                                                onCustomPrefixChange(it)
+                                            },
+                                            label = { Text("Custom prefix (e.g. +91 or 0)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("settings_custom_prefix_input"),
+                                        )
+                                    }
+
+                                    val previewSample = PhoneUtils.applyAutoPrefix(
+                                        rawNumber = "9876543210",
+                                        enabled = true,
+                                        prefix = activePrefix,
+                                    )
+                                    Text(
+                                        text = "Preview: 9876543210 → $previewSample  (skips +/0/short codes)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -512,6 +728,129 @@ fun SettingsScreen(
                                     ),
                                     selected = settings.audioQuality,
                                     onSelect = onAudioQualityChange,
+                                )
+                            }
+
+                            InsetDivider()
+
+                            SettingsActionRow(
+                                icon = Icons.Filled.AccessibilityNew,
+                                iconTint = if (accessibilityHelperEnabled) CallAcceptEmerald else CallMissedAmber,
+                                title = "Call Audio Helper (Android 12/13)",
+                                subtitle = if (accessibilityHelperEnabled) {
+                                    "Enabled · Helps stock Android capture audible call voice"
+                                } else {
+                                    "Optional · Reads zero screen content or text"
+                                },
+                                onClick = { showAccessibilityGuide = true },
+                                trailing = {
+                                    if (accessibilityHelperEnabled) {
+                                        StatusPill(text = "Active", tint = CallAcceptEmerald)
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { showAccessibilityGuide = true },
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("settings_accessibility_helper_button"),
+                                        ) {
+                                            Text("Enable", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                },
+                            )
+
+                            InsetDivider()
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconBadge(
+                                        icon = Icons.Filled.Mic,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = "Audio Source Strategy",
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                        Text(
+                                            text = "Auto tries compatible sources and skips silent ones",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                SegmentedPillSelector(
+                                    options = listOf(
+                                        RecordingSourceStrategy.AUTO to "Auto",
+                                        RecordingSourceStrategy.VOICE_RECOGNITION to "Voice Rec",
+                                        RecordingSourceStrategy.MIC to "Mic",
+                                        RecordingSourceStrategy.VOICE_COMMUNICATION to "Comm",
+                                    ),
+                                    selected = settings.recordingSourceStrategy,
+                                    onSelect = onRecordingSourceStrategyChange,
+                                )
+                            }
+
+                            InsetDivider()
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconBadge(
+                                        icon = Icons.Filled.VolumeUp,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = "Speakerphone Fallback",
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                        Text(
+                                            text = "Restores your previous audio route when recording stops",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                SegmentedPillSelector(
+                                    options = listOf(
+                                        SpeakerFallbackMode.OFF to "Off",
+                                        SpeakerFallbackMode.IF_SILENT to "If silent",
+                                        SpeakerFallbackMode.ALWAYS to "Always",
+                                    ),
+                                    selected = settings.speakerFallbackMode,
+                                    onSelect = onSpeakerFallbackModeChange,
+                                )
+                            }
+
+                            if (settings.lastRecTimestamp > 0L && settings.lastRecSource.isNotBlank()) {
+                                InsetDivider()
+                                SettingsActionRow(
+                                    icon = if (settings.lastRecWasSilent) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
+                                    iconTint = if (settings.lastRecWasSilent) CallMissedAmber else CallAcceptEmerald,
+                                    title = "Last Recording Check",
+                                    subtitle = if (settings.lastRecWasSilent) {
+                                        "${settings.lastRecSource} · Silent (try Helper or Speaker)"
+                                    } else {
+                                        "${settings.lastRecSource} · Audio captured (peak ${settings.lastRecPeak})"
+                                    },
+                                    trailing = {
+                                        StatusPill(
+                                            text = if (settings.lastRecWasSilent) "Silent" else "Audible",
+                                            tint = if (settings.lastRecWasSilent) CallMissedAmber else CallAcceptEmerald,
+                                        )
+                                    },
                                 )
                             }
 
@@ -663,47 +1002,19 @@ fun SettingsScreen(
                                         is UpdateCheckState.UpdateAvailable -> "v${updateState.remote.versionName}" to RecordDotRed
                                         is UpdateCheckState.Checking -> "Checking" to MaterialTheme.colorScheme.primary
                                         is UpdateCheckState.Error -> "Error" to MaterialTheme.colorScheme.error
-                                        else -> if (settings.updateVersionJsonUrl.isBlank()) {
-                                            "Setup" to CallMissedAmber
-                                        } else {
-                                            "Ready" to MaterialTheme.colorScheme.primary
-                                        }
+                                        else -> "Ready" to MaterialTheme.colorScheme.primary
                                     }
                                     StatusPill(text = pillPair.first, tint = pillPair.second)
                                 }
 
-                                OutlinedTextField(
-                                    value = urlDraft,
-                                    onValueChange = { urlDraft = it },
-                                    label = { Text("version.json Raw URL") },
-                                    placeholder = { Text("https://raw.githubusercontent.com/user/repo/main/version.json") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                    trailingIcon = {
-                                        if (urlDraft.isNotEmpty()) {
-                                            IconButton(onClick = { urlDraft = "" }) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Clear,
-                                                    contentDescription = "Clear update URL",
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_update_url_input"),
+                                Text(
+                                    text = "Automatically checks SwiftDial's latest signed release and prompts you to update with one tap.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
 
                                 Button(
-                                    onClick = {
-                                        onUpdateUrlChange(urlDraft.trim())
-                                        onCheckForUpdates(urlDraft.trim())
-                                    },
+                                    onClick = onCheckForUpdates,
                                     enabled = updateState !is UpdateCheckState.Checking,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -718,7 +1029,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Checking GitHub...")
+                                        Text("Checking for Updates...")
                                     } else {
                                         Icon(
                                             imageVector = Icons.Filled.Refresh,
@@ -808,6 +1119,47 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { confirmClearAll = false }) {
                     Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showAccessibilityGuide) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityGuide = false },
+            title = { Text("Enable Call Audio Helper") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "On stock Android 12/13, enabling this optional helper lets compatible phones capture audible call audio without root.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "1. Tap Open Settings below.\n2. Find Downloaded apps → SwiftDial Call Audio Helper and turn it ON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Privacy: Reads zero screen text, passwords, notifications, or UI events.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = CallAcceptEmerald,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAccessibilityGuide = false
+                        onOpenAccessibilitySettings()
+                    },
+                    modifier = Modifier.testTag("accessibility_guide_open_settings"),
+                ) {
+                    Text("Open Settings")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAccessibilityGuide = false }) {
+                    Text("Close")
                 }
             },
         )
@@ -1187,12 +1539,15 @@ private fun <T> SegmentedPillSelector(
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
                             color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

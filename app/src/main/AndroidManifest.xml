@@ -102,6 +102,20 @@
             android:name=".telecom.CallActionReceiver"
             android:exported="false" />
 
+        <!-- Optional privacy-minimal helper for Android 12/13 call-audio compatibility -->
+        <service
+            android:name=".audio.CallAudioHelperService"
+            android:exported="true"
+            android:label="@string/accessibility_helper_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/call_audio_helper_config" />
+        </service>
+
         <!-- Safe FileProvider for sharing recordings without broad storage permissions -->
         <provider
             android:name="androidx.core.content.FileProvider"

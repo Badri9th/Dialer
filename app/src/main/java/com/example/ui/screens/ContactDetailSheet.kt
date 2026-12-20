@@ -14,10 +14,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Message
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,7 +44,14 @@ import com.example.data.model.DialerContact
 import com.example.data.model.RecordingUiItem
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.RecordingCard
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import com.example.ui.theme.CallAcceptEmerald
+import com.example.ui.theme.CallEndCrimson
 import com.example.ui.theme.RecordDotRed
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,11 +59,16 @@ import com.example.ui.theme.RecordDotRed
 fun ContactDetailSheet(
     contact: DialerContact,
     isAutoRecord: Boolean,
+    isBlocked: Boolean,
+    assignedSpeedDialDigit: Int?,
     contactRecordings: List<RecordingUiItem>,
     playbackState: PlaybackState,
     onCall: (String) -> Unit,
     onMessage: (String) -> Unit,
     onToggleAutoRecord: (Boolean) -> Unit,
+    onToggleBlock: (Boolean) -> Unit,
+    onAssignSpeedDial: (Int) -> Unit,
+    onClearSpeedDial: (Int) -> Unit,
     onPlayPause: (RecordingUiItem) -> Unit,
     onSeek: (Long) -> Unit,
     onCycleSpeed: () -> Unit,
@@ -176,7 +190,94 @@ fun ContactDetailSheet(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
+
+            // Speed dial quick-assign row (digits 2–9)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Speed,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (assignedSpeedDialDigit != null) {
+                                "Speed Dial: Key $assignedSpeedDialDigit (tap to change or clear)"
+                            } else {
+                                "Assign Speed Dial Key"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items((2..9).toList(), key = { it }) { digit ->
+                            val selected = assignedSpeedDialDigit == digit
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (selected) onClearSpeedDial(digit) else onAssignSpeedDial(digit)
+                                    }
+                                    .testTag("contact_speed_dial_key_$digit"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = digit.toString(),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Block / Unblock action button
+            OutlinedButton(
+                onClick = { onToggleBlock(!isBlocked) },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = if (isBlocked) CallAcceptEmerald else CallEndCrimson,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("contact_detail_block_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Block,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (isBlocked) "Unblock Number" else "Block Number")
+            }
+
+            Spacer(Modifier.height(16.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

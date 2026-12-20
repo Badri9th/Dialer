@@ -68,14 +68,11 @@ class AppUpdateManager(private val context: Context) {
         }
     }
 
-    suspend fun checkForUpdates(versionJsonUrl: String, silentIfNoUrl: Boolean = false) {
-        val url = versionJsonUrl.trim()
-        if (url.isEmpty()) {
-            if (!silentIfNoUrl) {
-                _state.value = UpdateCheckState.Error("Enter your GitHub raw version.json URL in Settings first.")
-            }
-            return
-        }
+    suspend fun checkForUpdates(
+        versionJsonUrl: String = DEFAULT_VERSION_JSON_URL,
+        silentIfNoUrl: Boolean = false,
+    ) {
+        val url = versionJsonUrl.trim().ifEmpty { DEFAULT_VERSION_JSON_URL }
         if (!url.startsWith("https://")) {
             _state.value = UpdateCheckState.Error("Update URL must start with https:// for security.")
             return
@@ -222,5 +219,10 @@ class AppUpdateManager(private val context: Context) {
         } finally {
             conn.disconnect()
         }
+    }
+
+    companion object {
+        const val DEFAULT_VERSION_JSON_URL =
+            "https://raw.githubusercontent.com/Badri9th/Dialer/main/version.json"
     }
 }

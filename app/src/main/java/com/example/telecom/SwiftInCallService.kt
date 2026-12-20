@@ -37,20 +37,24 @@ class SwiftInCallService : InCallService() {
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
         call.registerCallback(callCallback)
+        val number = call.details?.handle?.schemeSpecificPart.orEmpty()
         CallStateManager.onCallAdded(call)
 
-        val state = CallStateManager.callState.value
-        val isIncoming = state.phase == ActiveCallPhase.RINGING
-
         serviceScope.launch {
-            val popupEnabled = SwiftDialApplication.instance.preferences.settingsFlow.first().backgroundCallPopupEnabled
+            val app = SwiftDialApplication.instance
+            // Skip waking the screen for blocked incoming numbers.
+            val state = CallStateManager.callState.value
+            val isIncoming = state.phase == ActiveCallPhase.RINGING
+            if (isIncoming && app.repository.isBlocked(number)) {
+                return@launch
+            }
+
+            val popupEnabled = app.preferences.settingsFlow.first().backgroundCallPopupEnabled
             val shouldPopFullScreen = !isIncoming || CallStateManager.isAppInForeground || !popupEnabled
 
             updateForegroundNotification(useFullScreenIntent = shouldPopFullScreen && !CallStateManager.isAppInForeground)
 
-            // When user is in another app and background call pop-up is enabled, keep them in their app
-            // and let the heads-up notification show Pick up / Hang up (then Speaker / Hang up after answer).
-            if (shouldPopFullScreen) {
+            if (shouldPopFullScreen && state.hasCall) {
                 val intent = Intent(this@SwiftInCallService, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                     putExtra(MainActivity.EXTRA_OPEN_ACTIVE_CALL, true)
@@ -64,7 +68,9 @@ class SwiftInCallService : InCallService() {
         super.onCallRemoved(call)
         call.unregisterCallback(callCallback)
         CallStateManager.onCallRemoved(call)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (!CallStateManager.hasAnyCall) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
     }
 
     @Deprecated("Deprecated in Android API 34, kept for broad Telecom compatibility")
@@ -79,10 +85,24 @@ class SwiftInCallService : InCallService() {
         super.onDestroy()
     }
 
-    private fun updateForegroundNotification(useFullScreenIntent: Boolean) {
+    /**
+     * Synchronously promotes this InCallService to include FOREGROUND_SERVICE_TYPE_MICROPHONE
+     * BEFORE MediaRecorder.start() runs so Android 12/13 never silences call recording.
+     */
+    fun promoteForegroundWithMicrophone(includeMicrophone: Boolean) {
+        updateForegroundNotification(
+            useFullScreenIntent = false,
+            forceIncludeMicrophone = includeMicrophone,
+        )
+    }
+
+    private fun updateForegroundNotification(
+        useFullScreenIntent: Boolean,
+        forceIncludeMicrophone: Boolean = false,
+    ) {
         val state = CallStateManager.callState.value
         if (!state.hasCall) return
-        val isRecording = SwiftDialApplication.instance.recorderManager.state.value.isRecording
+        val isRecording = forceIncludeMicrophone || SwiftDialApplication.instance.recorderManager.state.value.isRecording
         val notification = CallNotificationHelper.buildCallNotification(
             context = this,
             callState = state,

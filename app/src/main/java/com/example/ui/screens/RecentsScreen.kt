@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GraphicEq
@@ -50,6 +51,7 @@ import com.example.ui.RecentsFilter
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SilentRecordBadge
+import com.example.ui.components.SwipeCallMessageRow
 import com.example.ui.theme.CallAcceptEmerald
 import com.example.ui.theme.CallEndCrimson
 import com.example.ui.theme.RecordDotRed
@@ -62,10 +64,12 @@ fun RecentsScreen(
     hasCallLogPermission: Boolean,
     recordedNumbersSet: Set<String>,
     autoRecordNumbers: Set<String>,
+    blockedNumbersSet: Set<String>,
     onFilterChange: (RecentsFilter) -> Unit,
     onCall: (String) -> Unit,
     onMessage: (String) -> Unit,
     onToggleAutoRecord: (String, String, Boolean) -> Unit,
+    onToggleBlock: (String, String, Boolean) -> Unit,
     onOpenDetails: (String, String?) -> Unit,
     onGrantPermission: () -> Unit,
     modifier: Modifier = Modifier,
@@ -122,49 +126,68 @@ fun RecentsScreen(
                 val isExpanded = expandedId == entry.id
                 val hasRecording = entry.normalizedNumber in recordedNumbersSet
                 val isAutoRec = entry.normalizedNumber in autoRecordNumbers
+                val isBlocked = entry.normalizedNumber in blockedNumbersSet
                 val displayName = entry.cachedName ?: entry.phoneNumber
                 val isMissed = entry.direction == CallDirection.MISSED || entry.direction == CallDirection.REJECTED
 
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isExpanded) {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { expandedId = if (isExpanded) null else entry.id }
-                        .testTag("recent_call_row_${entry.id}"),
+                SwipeCallMessageRow(
+                    onSwipeCall = { onCall(entry.phoneNumber) },
+                    onSwipeMessage = { onMessage(entry.phoneNumber) },
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            ContactAvatar(
-                                name = entry.cachedName,
-                                fallbackNumber = entry.phoneNumber,
-                                size = 44.dp,
-                                showAutoRecordDot = isAutoRec,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = if (isMissed) CallEndCrimson else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (hasRecording) {
-                                        Spacer(Modifier.width(6.dp))
-                                        SilentRecordBadge(text = "REC")
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isExpanded) {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { expandedId = if (isExpanded) null else entry.id }
+                            .testTag("recent_call_row_${entry.id}"),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                ContactAvatar(
+                                    name = entry.cachedName,
+                                    fallbackNumber = entry.phoneNumber,
+                                    size = 44.dp,
+                                    showAutoRecordDot = isAutoRec,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (isMissed || isBlocked) CallEndCrimson else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isBlocked) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = CallEndCrimson.copy(alpha = 0.14f),
+                                            ) {
+                                                Text(
+                                                    text = "Blocked",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = CallEndCrimson,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        } else if (hasRecording) {
+                                            Spacer(Modifier.width(6.dp))
+                                            SilentRecordBadge(text = "REC")
+                                        }
                                     }
-                                }
                                 Spacer(Modifier.height(2.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
@@ -229,7 +252,23 @@ fun RecentsScreen(
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (isAutoRec) "Auto ON" else "Auto-Rec")
+                                    Text(if (isAutoRec) "Auto ON" else "Rec")
+                                }
+                                TextButton(
+                                    onClick = { onToggleBlock(entry.phoneNumber, displayName, !isBlocked) },
+                                    modifier = Modifier.testTag("recent_block_button_${entry.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Block,
+                                        contentDescription = null,
+                                        tint = if (isBlocked) CallAcceptEmerald else CallEndCrimson,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isBlocked) "Unblock" else "Block",
+                                        color = if (isBlocked) CallAcceptEmerald else CallEndCrimson,
+                                    )
                                 }
                                 TextButton(onClick = { onOpenDetails(entry.phoneNumber, entry.cachedName) }) {
                                     Icon(
@@ -238,11 +277,12 @@ fun RecentsScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (hasRecording) "Clips" else "Details")
+                                    Text(if (hasRecording) "Clips" else "Info")
                                 }
                             }
                         }
                     }
+                }
                 }
             }
         }

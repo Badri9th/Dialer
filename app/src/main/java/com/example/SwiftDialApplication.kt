@@ -41,6 +41,8 @@ class SwiftDialApplication : Application() {
             context = this,
             ruleDao = database.contactRecordingRuleDao(),
             recordingDao = database.callRecordingDao(),
+            blockedNumberDao = database.blockedNumberDao(),
+            speedDialDao = database.speedDialDao(),
         )
         preferences = AppPreferences(this)
         recorderManager = CallRecorderManager(this)

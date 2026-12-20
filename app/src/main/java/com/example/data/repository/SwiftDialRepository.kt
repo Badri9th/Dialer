@@ -9,14 +9,21 @@ import android.provider.ContactsContract
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
+import com.example.data.local.BlockedNumberDao
+import com.example.data.local.BlockedNumberEntity
 import com.example.data.local.CallRecordingDao
 import com.example.data.local.CallRecordingEntity
 import com.example.data.local.ContactRecordingRuleDao
 import com.example.data.local.ContactRecordingRuleEntity
+import com.example.data.local.SpeedDialDao
+import com.example.data.local.SpeedDialEntity
 import com.example.data.model.CallDirection
 import com.example.data.model.CallLogEntry
 import com.example.data.model.DialerContact
 import com.example.data.model.RecordingUiItem
+import com.example.data.model.SimAccountInfo
 import com.example.util.PhoneUtils
 import com.example.util.T9SearchEngine
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +36,8 @@ class SwiftDialRepository(
     private val context: Context,
     private val ruleDao: ContactRecordingRuleDao,
     private val recordingDao: CallRecordingDao,
+    private val blockedNumberDao: BlockedNumberDao,
+    private val speedDialDao: SpeedDialDao,
 ) {
     val autoRecordRules: Flow<List<ContactRecordingRuleEntity>> = ruleDao.observeAllRules()
 
@@ -52,6 +61,92 @@ class SwiftDialRepository(
                 isFavorite = entity.isFavorite,
             )
         }
+    }
+
+    val blockedNumbers: Flow<List<BlockedNumberEntity>> = blockedNumberDao.observeAllBlocked()
+
+    val blockedNumbersSet: Flow<Set<String>> = blockedNumbers.map { list ->
+        list.map { it.normalizedNumber }.toSet()
+    }
+
+    val speedDials: Flow<List<SpeedDialEntity>> = speedDialDao.observeAllSpeedDials()
+
+    suspend fun isBlocked(phoneNumber: String): Boolean {
+        val normalized = PhoneUtils.normalizeNumber(phoneNumber)
+        if (normalized.isEmpty()) return false
+        return blockedNumberDao.isBlocked(normalized)
+    }
+
+    suspend fun blockNumber(phoneNumber: String, displayName: String) = withContext(Dispatchers.IO) {
+        val normalized = PhoneUtils.normalizeNumber(phoneNumber)
+        if (normalized.isEmpty()) return@withContext
+        blockedNumberDao.blockNumber(
+            BlockedNumberEntity(
+                normalizedNumber = normalized,
+                phoneNumber = phoneNumber,
+                displayName = displayName.ifBlank { phoneNumber },
+                blockedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun unblockNumber(normalizedNumber: String) = withContext(Dispatchers.IO) {
+        blockedNumberDao.unblockNumber(normalizedNumber)
+    }
+
+    suspend fun assignSpeedDial(digit: Int, phoneNumber: String, displayName: String) =
+        withContext(Dispatchers.IO) {
+            if (digit !in 2..9) return@withContext
+            val normalized = PhoneUtils.normalizeNumber(phoneNumber)
+            if (normalized.isEmpty()) return@withContext
+            speedDialDao.upsertSpeedDial(
+                SpeedDialEntity(
+                    digit = digit,
+                    normalizedNumber = normalized,
+                    phoneNumber = phoneNumber,
+                    displayName = displayName.ifBlank { phoneNumber },
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+
+    suspend fun clearSpeedDial(digit: Int) = withContext(Dispatchers.IO) {
+        speedDialDao.deleteByDigit(digit)
+    }
+
+    fun listSimAccounts(): List<SimAccountInfo> {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+        val telecom = context.getSystemService(TelecomManager::class.java) ?: return emptyList()
+        val handles = runCatching { telecom.callCapablePhoneAccounts }.getOrNull().orEmpty()
+        return handles.mapIndexedNotNull { index, handle ->
+            val account = runCatching { telecom.getPhoneAccount(handle) }.getOrNull() ?: return@mapIndexedNotNull null
+            val rawLabel = account.label?.toString()?.trim().orEmpty()
+            val slot = index + 1
+            val shortDesc = account.shortDescription?.toString()?.trim().orEmpty()
+            SimAccountInfo(
+                id = handle.id,
+                label = rawLabel.ifEmpty { "SIM $slot" },
+                slotNumber = slot,
+                carrierHint = if (shortDesc.isNotBlank() && shortDesc != rawLabel) shortDesc else "SIM $slot",
+                accentColorArgb = if (account.highlightColor != 0) account.highlightColor else null,
+            )
+        }
+    }
+
+    fun resolvePhoneAccountHandle(simId: String): PhoneAccountHandle? {
+        if (simId.isBlank() || ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        val telecom = context.getSystemService(TelecomManager::class.java) ?: return null
+        return runCatching {
+            telecom.callCapablePhoneAccounts.firstOrNull { it.id == simId }
+        }.getOrNull()
     }
 
     suspend fun shouldAutoRecord(phoneNumber: String): Boolean {
@@ -92,6 +187,17 @@ class SwiftDialRepository(
             if (file.exists()) file.delete()
         }
         recordingDao.deleteRecordingById(item.id)
+    }
+
+    suspend fun deleteRecordings(items: List<RecordingUiItem>) = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext
+        items.forEach { item ->
+            runCatching {
+                val file = File(item.filePath)
+                if (file.exists()) file.delete()
+            }
+        }
+        recordingDao.deleteRecordingsByIds(items.map { it.id })
     }
 
     suspend fun deleteAllRecordings() = withContext(Dispatchers.IO) {

@@ -1,5 +1,7 @@
 package com.example.telecom
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.telecom.Call
@@ -8,6 +10,7 @@ import android.telecom.InCallService
 import android.telecom.VideoProfile
 import com.example.SwiftDialApplication
 import com.example.data.local.AudioQuality
+import com.example.data.local.SpeakerFallbackMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +31,13 @@ enum class ActiveCallPhase {
     DISCONNECTED,
 }
 
+data class SecondaryCallUiState(
+    val phoneNumber: String = "",
+    val contactName: String = "",
+    val phase: ActiveCallPhase = ActiveCallPhase.IDLE,
+    val isIncoming: Boolean = false,
+)
+
 data class ActiveCallUiState(
     val hasCall: Boolean = false,
     val phase: ActiveCallPhase = ActiveCallPhase.IDLE,
@@ -42,18 +52,23 @@ data class ActiveCallUiState(
     val isAutoRecordMatched: Boolean = false,
     val autoAnswerRemainingSec: Int? = null,
     val isPreview: Boolean = false,
+    val simLabel: String? = null,
+    val waitingCall: SecondaryCallUiState? = null,
 )
 
 /**
- * Lightweight thread-safe Telecom state hub managing active calls, ringtone/vibration playback,
- * auto-answer countdowns, heads-up pop-up notifications, and an interactive preview call test.
+ * Thread-safe Telecom state hub managing primary & call-waiting calls, silent block rejection,
+ * ringtone/vibration playback, auto-answer countdowns, heads-up pop-up notifications,
+ * quick SMS reject, and an interactive preview call test.
  */
 object CallStateManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var inCallService: InCallService? = null
     private var currentCall: Call? = null
+    private var secondaryCall: Call? = null
     private var autoRecordTriggeredForCurrentCall = false
+    private var priorAudioRouteBeforeFallback: Int? = null
     private var autoAnswerJob: Job? = null
 
     @Volatile
@@ -61,6 +76,9 @@ object CallStateManager {
 
     private val _callState = MutableStateFlow(ActiveCallUiState())
     val callState: StateFlow<ActiveCallUiState> = _callState.asStateFlow()
+
+    val hasAnyCall: Boolean
+        get() = currentCall != null || secondaryCall != null || _callState.value.hasCall
 
     fun attachService(service: InCallService) {
         inCallService = service
@@ -80,14 +98,69 @@ object CallStateManager {
     }
 
     fun onCallAdded(call: Call) {
+        val number = call.details?.handle?.schemeSpecificPart.orEmpty()
+        val isIncoming = readCallState(call) == Call.STATE_RINGING
+        val initialPhase = mapPhase(readCallState(call))
+        val app = SwiftDialApplication.instance
+
+        // Call waiting: another call is already active!
+        if (currentCall != null && currentCall != call) {
+            secondaryCall = call
+            scope.launch {
+                if (isIncoming && app.repository.isBlocked(number)) {
+                    runCatching { call.reject(false, null) }
+                    secondaryCall = null
+                    return@launch
+                }
+                val resolvedName = app.repository.lookupContactName(number)
+                    ?: call.details?.callerDisplayName?.takeIf { it.isNotBlank() }
+                    ?: number
+                _callState.value = _callState.value.copy(
+                    waitingCall = SecondaryCallUiState(
+                        phoneNumber = number,
+                        contactName = resolvedName,
+                        phase = initialPhase,
+                        isIncoming = isIncoming,
+                    ),
+                )
+                refreshHeadsUpNotification()
+            }
+            return
+        }
+
+        // First / primary call
         currentCall = call
         autoRecordTriggeredForCurrentCall = false
         cancelAutoAnswer()
 
-        val number = call.details?.handle?.schemeSpecificPart.orEmpty()
-        val isIncoming = readCallState(call) == Call.STATE_RINGING
-        val initialPhase = mapPhase(readCallState(call))
+        val simLabel = resolveSimLabel(call)
 
+        // Check blocked list quickly before ringing/showing UI for incoming calls.
+        if (isIncoming) {
+            scope.launch {
+                if (app.repository.isBlocked(number)) {
+                    runCatching { call.reject(false, null) }
+                    if (currentCall == call) {
+                        currentCall = null
+                        _callState.value = ActiveCallUiState()
+                    }
+                    return@launch
+                }
+                presentPrimaryCall(call, number, isIncoming = true, initialPhase = initialPhase, simLabel = simLabel)
+            }
+        } else {
+            presentPrimaryCall(call, number, isIncoming = false, initialPhase = initialPhase, simLabel = simLabel)
+        }
+    }
+
+    private fun presentPrimaryCall(
+        call: Call,
+        number: String,
+        isIncoming: Boolean,
+        initialPhase: ActiveCallPhase,
+        simLabel: String?,
+    ) {
+        val app = SwiftDialApplication.instance
         _callState.value = ActiveCallUiState(
             hasCall = true,
             phase = initialPhase,
@@ -97,23 +170,23 @@ object CallStateManager {
             connectedAtElapsedMs = if (initialPhase == ActiveCallPhase.ACTIVE) SystemClock.elapsedRealtime() else 0L,
             isScreenMinimized = false,
             isPreview = false,
+            simLabel = simLabel,
         )
 
         if (initialPhase == ActiveCallPhase.RINGING) {
-            SwiftDialApplication.instance.incomingRingerManager.startRinging()
+            app.incomingRingerManager.startRinging()
         } else {
-            SwiftDialApplication.instance.incomingRingerManager.stopRinging()
+            app.incomingRingerManager.stopRinging()
         }
 
-        // Resolve contact name, contact-wise auto-record rule, and auto-answer countdown off main thread.
         scope.launch {
-            val app = SwiftDialApplication.instance
             val resolvedName = app.repository.lookupContactName(number)
                 ?: _callState.value.contactName.ifBlank { number }
             val contactAuto = app.repository.shouldAutoRecord(number)
             val settings = app.preferences.settingsFlow.first()
             val shouldAutoRec = contactAuto || settings.autoRecordAllCalls
 
+            if (currentCall != call) return@launch
             _callState.value = _callState.value.copy(
                 contactName = resolvedName,
                 isAutoRecordMatched = shouldAutoRec,
@@ -125,6 +198,15 @@ object CallStateManager {
             } else if (initialPhase == ActiveCallPhase.RINGING && settings.autoAnswerEnabled) {
                 startAutoAnswerCountdown(settings.autoAnswerDelaySeconds)
             }
+        }
+    }
+
+    private fun resolveSimLabel(call: Call): String? {
+        val handleId = call.details?.accountHandle?.id ?: return null
+        val sims = SwiftDialApplication.instance.repository.listSimAccounts()
+        if (sims.size < 2) return null
+        return sims.firstOrNull { it.id == handleId }?.let { sim ->
+            "SIM ${sim.slotNumber} · ${sim.label}"
         }
     }
 
@@ -164,8 +246,23 @@ object CallStateManager {
     }
 
     fun onCallStateChanged(call: Call, newState: Int) {
-        if (call != currentCall) return
         val phase = mapPhase(newState)
+
+        if (call == secondaryCall) {
+            if (phase == ActiveCallPhase.DISCONNECTED || phase == ActiveCallPhase.IDLE) {
+                secondaryCall = null
+                _callState.value = _callState.value.copy(waitingCall = null)
+            } else {
+                _callState.value = _callState.value.copy(
+                    waitingCall = _callState.value.waitingCall?.copy(phase = phase),
+                )
+            }
+            refreshHeadsUpNotification()
+            return
+        }
+
+        if (call != currentCall) return
+
         if (phase != ActiveCallPhase.RINGING) {
             cancelAutoAnswer()
             SwiftDialApplication.instance.incomingRingerManager.stopRinging()
@@ -189,19 +286,149 @@ object CallStateManager {
             triggerSilentAutoRecordIfNeeded()
         } else if (phase == ActiveCallPhase.DISCONNECTED) {
             finishAndSaveRecordingIfActive()
-            CallNotificationHelper.cancelCallNotification(SwiftDialApplication.instance)
+            if (secondaryCall == null) {
+                CallNotificationHelper.cancelCallNotification(SwiftDialApplication.instance)
+            }
         }
     }
 
     fun onCallRemoved(call: Call) {
+        val app = SwiftDialApplication.instance
+
+        if (call == secondaryCall) {
+            secondaryCall = null
+            _callState.value = _callState.value.copy(waitingCall = null)
+            refreshHeadsUpNotification()
+            return
+        }
+
         if (call != currentCall) return
+
         cancelAutoAnswer()
-        SwiftDialApplication.instance.incomingRingerManager.stopRinging()
+        app.incomingRingerManager.stopRinging()
         finishAndSaveRecordingIfActive()
-        CallNotificationHelper.cancelCallNotification(SwiftDialApplication.instance)
+
+        // Promote secondary call if one is waiting or on hold!
+        val next = secondaryCall
+        if (next != null) {
+            secondaryCall = null
+            currentCall = next
+            autoRecordTriggeredForCurrentCall = false
+            val nextNumber = next.details?.handle?.schemeSpecificPart.orEmpty()
+            val nextPhase = mapPhase(readCallState(next))
+            val nextName = _callState.value.waitingCall?.contactName?.takeIf { it.isNotBlank() } ?: nextNumber
+            _callState.value = ActiveCallUiState(
+                hasCall = true,
+                phase = nextPhase,
+                phoneNumber = nextNumber,
+                contactName = nextName,
+                isIncoming = readCallState(next) == Call.STATE_RINGING,
+                connectedAtElapsedMs = if (nextPhase == ActiveCallPhase.ACTIVE) SystemClock.elapsedRealtime() else 0L,
+                isMuted = _callState.value.isMuted,
+                audioRoute = _callState.value.audioRoute,
+                supportedRoutes = _callState.value.supportedRoutes,
+                isScreenMinimized = _callState.value.isScreenMinimized,
+                simLabel = resolveSimLabel(next),
+                waitingCall = null,
+            )
+            if (nextPhase == ActiveCallPhase.HOLDING) {
+                runCatching { next.unhold() }
+            }
+            refreshHeadsUpNotification()
+            return
+        }
+
+        CallNotificationHelper.cancelCallNotification(app)
         currentCall = null
         autoRecordTriggeredForCurrentCall = false
         _callState.value = ActiveCallUiState()
+    }
+
+    fun answerWaitingCall() {
+        val primary = currentCall
+        val waiting = secondaryCall ?: return
+        runCatching {
+            if (primary != null && readCallState(primary) == Call.STATE_ACTIVE) {
+                primary.hold()
+            }
+            waiting.answer(VideoProfile.STATE_AUDIO_ONLY)
+            // Swap references so newly answered call becomes primary.
+            secondaryCall = primary
+            currentCall = waiting
+
+            val oldState = _callState.value
+            val waitingState = oldState.waitingCall
+            _callState.value = oldState.copy(
+                phoneNumber = waitingState?.phoneNumber.orEmpty(),
+                contactName = waitingState?.contactName.orEmpty(),
+                phase = ActiveCallPhase.ACTIVE,
+                connectedAtElapsedMs = SystemClock.elapsedRealtime(),
+                isIncoming = true,
+                simLabel = resolveSimLabel(waiting),
+                waitingCall = if (primary != null) {
+                    SecondaryCallUiState(
+                        phoneNumber = oldState.phoneNumber,
+                        contactName = oldState.contactName,
+                        phase = ActiveCallPhase.HOLDING,
+                        isIncoming = oldState.isIncoming,
+                    )
+                } else {
+                    null
+                },
+            )
+            refreshHeadsUpNotification()
+        }
+    }
+
+    fun declineWaitingCall() {
+        val waiting = secondaryCall ?: return
+        runCatching {
+            if (readCallState(waiting) == Call.STATE_RINGING) {
+                waiting.reject(false, null)
+            } else {
+                waiting.disconnect()
+            }
+        }
+    }
+
+    fun swapCalls() {
+        val primary = currentCall ?: return
+        val secondary = secondaryCall ?: return
+        runCatching {
+            if (readCallState(primary) == Call.STATE_ACTIVE) {
+                primary.hold()
+            }
+            if (readCallState(secondary) == Call.STATE_HOLDING) {
+                secondary.unhold()
+            }
+            currentCall = secondary
+            secondaryCall = primary
+
+            val old = _callState.value
+            val sec = old.waitingCall
+            _callState.value = old.copy(
+                phoneNumber = sec?.phoneNumber.orEmpty(),
+                contactName = sec?.contactName.orEmpty(),
+                phase = ActiveCallPhase.ACTIVE,
+                isIncoming = sec?.isIncoming ?: false,
+                simLabel = resolveSimLabel(secondary),
+                waitingCall = SecondaryCallUiState(
+                    phoneNumber = old.phoneNumber,
+                    contactName = old.contactName,
+                    phase = ActiveCallPhase.HOLDING,
+                    isIncoming = old.isIncoming,
+                ),
+            )
+            refreshHeadsUpNotification()
+        }
+    }
+
+    fun mergeCalls() {
+        val primary = currentCall ?: return
+        val secondary = secondaryCall ?: return
+        runCatching {
+            primary.conference(secondary)
+        }
     }
 
     private fun startAutoAnswerCountdown(delaySeconds: Int) {
@@ -247,14 +474,12 @@ object CallStateManager {
             if (app.recorderManager.state.value.isRecording) return@launch
 
             autoRecordTriggeredForCurrentCall = true
-            app.recorderManager.startRecording(
-                phoneNumber = snapshot.phoneNumber,
-                contactName = snapshot.contactName,
-                callType = if (snapshot.isIncoming) "INCOMING" else "OUTGOING",
+            startCallRecordingInternal(
+                snapshot = snapshot,
                 quality = settings.audioQuality,
-                preferCallAudio = true,
+                strategy = settings.recordingSourceStrategy,
+                speakerFallback = settings.speakerFallbackMode,
             )
-            refreshHeadsUpNotification()
         }
     }
 
@@ -268,23 +493,109 @@ object CallStateManager {
         val snapshot = _callState.value
         scope.launch {
             val settings = app.preferences.settingsFlow.first()
-            val quality: AudioQuality = settings.audioQuality
-            app.recorderManager.startRecording(
-                phoneNumber = snapshot.phoneNumber,
-                contactName = snapshot.contactName,
-                callType = if (snapshot.isPreview) "VOICE_CLIP" else if (snapshot.isIncoming) "INCOMING" else "OUTGOING",
-                quality = quality,
-                preferCallAudio = !snapshot.isPreview,
+            startCallRecordingInternal(
+                snapshot = snapshot,
+                quality = settings.audioQuality,
+                strategy = settings.recordingSourceStrategy,
+                speakerFallback = settings.speakerFallbackMode,
             )
-            refreshHeadsUpNotification()
+        }
+    }
+
+    private fun startCallRecordingInternal(
+        snapshot: ActiveCallUiState,
+        quality: AudioQuality,
+        strategy: com.example.data.local.RecordingSourceStrategy,
+        speakerFallback: SpeakerFallbackMode,
+    ) {
+        val app = SwiftDialApplication.instance
+        val isRealCall = !snapshot.isPreview
+
+        if (isRealCall) {
+            // 1. Guarantee FOREGROUND_SERVICE_TYPE_MICROPHONE is active BEFORE MediaRecorder starts.
+            (inCallService as? SwiftInCallService)?.promoteForegroundWithMicrophone(true)
+
+            // 2. If user chose ALWAYS speakerphone for recording, save prior route & switch first.
+            if (speakerFallback == SpeakerFallbackMode.ALWAYS &&
+                _callState.value.audioRoute != CallAudioState.ROUTE_SPEAKER
+            ) {
+                priorAudioRouteBeforeFallback = _callState.value.audioRoute
+                selectAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            }
+        }
+
+        val started = app.recorderManager.startRecording(
+            phoneNumber = snapshot.phoneNumber,
+            contactName = snapshot.contactName,
+            callType = if (snapshot.isPreview) "VOICE_CLIP" else if (snapshot.isIncoming) "INCOMING" else "OUTGOING",
+            quality = quality,
+            preferCallAudio = isRealCall,
+            sourceStrategy = strategy,
+            onAllSourcesSilent = if (isRealCall && speakerFallback == SpeakerFallbackMode.IF_SILENT) {
+                { enableSpeakerForRecording() }
+            } else {
+                null
+            },
+        )
+        if (started && isRealCall && priorAudioRouteBeforeFallback != null) {
+            app.recorderManager.setSpeakerFallbackActive(true)
+        } else if (!started && isRealCall) {
+            restoreAudioRouteIfNeeded()
+            (inCallService as? SwiftInCallService)?.promoteForegroundWithMicrophone(false)
+        }
+        refreshHeadsUpNotification()
+    }
+
+    /**
+     * Switches the active call to speakerphone (saving prior route so it restores on stop)
+     * and restarts capture cleanly on mic-friendly sources.
+     */
+    fun enableSpeakerForRecording() {
+        if (_callState.value.isPreview) return
+        val currentRoute = _callState.value.audioRoute
+        if (currentRoute != CallAudioState.ROUTE_SPEAKER) {
+            if (priorAudioRouteBeforeFallback == null) {
+                priorAudioRouteBeforeFallback = currentRoute
+            }
+            selectAudioRoute(CallAudioState.ROUTE_SPEAKER)
+        }
+        SwiftDialApplication.instance.recorderManager.restartForSpeakerFallback()
+        refreshHeadsUpNotification()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restoreAudioRouteIfNeeded() {
+        val prev = priorAudioRouteBeforeFallback ?: return
+        priorAudioRouteBeforeFallback = null
+        if (_callState.value.hasCall && !_callState.value.isPreview) {
+            val service = inCallService ?: return
+            runCatching {
+                service.setAudioRoute(prev)
+                _callState.value = _callState.value.copy(audioRoute = prev)
+            }
         }
     }
 
     private fun finishAndSaveRecordingIfActive() {
         val app = SwiftDialApplication.instance
-        val entity = app.recorderManager.stopRecording() ?: return
-        scope.launch {
-            app.repository.saveRecording(entity)
+        val entity = app.recorderManager.stopRecording()
+        val diagnostic = app.recorderManager.consumeLastDiagnostic()
+        restoreAudioRouteIfNeeded()
+        (inCallService as? SwiftInCallService)?.promoteForegroundWithMicrophone(false)
+
+        if (diagnostic != null) {
+            scope.launch {
+                app.preferences.saveLastRecordingDiagnostic(
+                    source = diagnostic.sourceUsed,
+                    peakAmplitude = diagnostic.peakAmplitude,
+                    wasSilent = diagnostic.wasSilent,
+                )
+            }
+        }
+        if (entity != null) {
+            scope.launch {
+                app.repository.saveRecording(entity)
+            }
         }
     }
 
@@ -323,6 +634,43 @@ object CallStateManager {
                 call.reject(false, null)
             } else {
                 call.disconnect()
+            }
+        }
+    }
+
+    /**
+     * Rejects the incoming call and opens the default SMS app pre-filled with the quick reply
+     * (zero SEND_SMS permission required).
+     */
+    fun rejectWithSms(message: String) {
+        cancelAutoAnswer()
+        val app = SwiftDialApplication.instance
+        app.incomingRingerManager.stopRinging()
+        val number = _callState.value.phoneNumber
+        val trimmed = message.trim()
+
+        if (_callState.value.isPreview) {
+            CallNotificationHelper.cancelCallNotification(app)
+            _callState.value = ActiveCallUiState()
+            return
+        }
+
+        val call = currentCall
+        if (call != null) {
+            runCatching {
+                call.reject(trimmed.isNotEmpty(), trimmed.ifEmpty { null })
+            }.onFailure {
+                runCatching { call.reject(false, null) }
+            }
+        }
+
+        if (number.isNotBlank() && trimmed.isNotEmpty()) {
+            runCatching {
+                val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$number")).apply {
+                    putExtra("sms_body", trimmed)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(smsIntent)
             }
         }
     }

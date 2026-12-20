@@ -18,11 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
@@ -53,7 +55,9 @@ import com.example.data.model.DialerContact
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SilentRecordBadge
+import com.example.ui.components.SwipeCallMessageRow
 import com.example.ui.theme.CallAcceptEmerald
+import com.example.ui.theme.CallEndCrimson
 import com.example.ui.theme.CallMissedAmber
 import com.example.ui.theme.RecordDotRed
 
@@ -62,9 +66,11 @@ fun ContactsScreen(
     contacts: List<DialerContact>,
     autoRecordNumbers: Set<String>,
     autoRecordRules: List<ContactRecordingRuleEntity>,
+    blockedNumbersSet: Set<String>,
     recordedCounts: Map<String, Int>,
     hasContactsPermission: Boolean,
     onCall: (String) -> Unit,
+    onMessage: (String) -> Unit,
     onToggleAutoRecord: (String, String, Boolean) -> Unit,
     onOpenContact: (DialerContact) -> Unit,
     onOpenNumberDetail: (String, String?) -> Unit,
@@ -76,6 +82,9 @@ fun ContactsScreen(
     val customRules = remember(contacts, autoRecordRules) {
         val contactNorms = contacts.map { it.normalizedNumber }.toSet()
         autoRecordRules.filter { it.autoRecord && it.normalizedNumber !in contactNorms }
+    }
+    val favorites = remember(contacts) {
+        contacts.filter { it.isStarred }
     }
 
     androidx.compose.foundation.layout.Box(modifier = modifier.fillMaxSize()) {
@@ -124,6 +133,53 @@ fun ContactsScreen(
                 }
             }
 
+            if (favorites.isNotEmpty()) {
+                item(key = "favorites_strip") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Favorites (${favorites.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp),
+                        ) {
+                            items(favorites, key = { "fav_${it.normalizedNumber}" }) { fav ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onCall(fav.phoneNumber) }
+                                        .testTag("favorite_chip_${fav.normalizedNumber}"),
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    ) {
+                                        ContactAvatar(
+                                            name = fav.displayName,
+                                            fallbackNumber = fav.phoneNumber,
+                                            size = 44.dp,
+                                            showAutoRecordDot = fav.normalizedNumber in autoRecordNumbers,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = fav.displayName.substringBefore(" "),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (customRules.isNotEmpty()) {
                 item(key = "custom_rules_header") {
                     Text(
@@ -135,18 +191,21 @@ fun ContactsScreen(
                 }
                 items(customRules, key = { "rule_${it.normalizedNumber}" }) { rule ->
                     val clipCount = recordedCounts[rule.normalizedNumber] ?: 0
+                    val isBlocked = rule.normalizedNumber in blockedNumbersSet
                     ContactRowCard(
                         name = rule.displayName,
                         phoneNumber = rule.phoneNumber,
                         subtitle = if (clipCount > 0) "$clipCount recording${if (clipCount == 1) "" else "s"}" else "Custom rule",
                         isStarred = false,
                         isAutoRecord = rule.autoRecord,
+                        isBlocked = isBlocked,
                         clipCount = clipCount,
                         onRowClick = { onOpenNumberDetail(rule.phoneNumber, rule.displayName) },
                         onToggleAutoRecord = { enabled ->
                             onToggleAutoRecord(rule.phoneNumber, rule.displayName, enabled)
                         },
                         onCall = { onCall(rule.phoneNumber) },
+                        onMessage = { onMessage(rule.phoneNumber) },
                     )
                 }
             }
@@ -180,6 +239,7 @@ fun ContactsScreen(
                 }
                 items(contacts, key = { it.normalizedNumber }) { contact ->
                     val isAuto = contact.normalizedNumber in autoRecordNumbers
+                    val isBlocked = contact.normalizedNumber in blockedNumbersSet
                     val clipCount = recordedCounts[contact.normalizedNumber] ?: 0
                     val subtitle = buildString {
                         append(contact.phoneNumber)
@@ -193,12 +253,14 @@ fun ContactsScreen(
                         subtitle = subtitle,
                         isStarred = contact.isStarred,
                         isAutoRecord = isAuto,
+                        isBlocked = isBlocked,
                         clipCount = clipCount,
                         onRowClick = { onOpenContact(contact) },
                         onToggleAutoRecord = { enabled ->
                             onToggleAutoRecord(contact.phoneNumber, contact.displayName, enabled)
                         },
                         onCall = { onCall(contact.phoneNumber) },
+                        onMessage = { onMessage(contact.phoneNumber) },
                     )
                 }
             }
@@ -238,24 +300,31 @@ private fun ContactRowCard(
     subtitle: String,
     isStarred: Boolean,
     isAutoRecord: Boolean,
+    isBlocked: Boolean,
     clipCount: Int,
     onRowClick: () -> Unit,
     onToggleAutoRecord: (Boolean) -> Unit,
     onCall: () -> Unit,
+    onMessage: () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onRowClick)
-            .testTag("contact_row_${phoneNumber.filter { it.isDigit() }}"),
+    SwipeCallMessageRow(
+        onSwipeCall = onCall,
+        onSwipeMessage = onMessage,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onRowClick)
+                .testTag("contact_row_${phoneNumber.filter { it.isDigit() }}"),
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
             ContactAvatar(
                 name = name,
                 fallbackNumber = phoneNumber,
@@ -301,7 +370,15 @@ private fun ContactRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (isAutoRecord) {
+                    if (isBlocked) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Block,
+                            contentDescription = "Blocked",
+                            tint = CallEndCrimson,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else if (isAutoRecord) {
                         Spacer(Modifier.width(6.dp))
                         SilentRecordBadge(text = "Auto")
                     }
@@ -329,6 +406,7 @@ private fun ContactRowCard(
                 )
             }
         }
+    }
     }
 }
 

@@ -50,6 +50,39 @@ interface CallRecordingDao {
     @Query("DELETE FROM call_recordings WHERE id = :id")
     suspend fun deleteRecordingById(id: Long)
 
+    @Query("DELETE FROM call_recordings WHERE id IN (:ids)")
+    suspend fun deleteRecordingsByIds(ids: List<Long>)
+
     @Query("DELETE FROM call_recordings")
     suspend fun deleteAllRecordings()
+}
+
+@Dao
+interface BlockedNumberDao {
+    @Query("SELECT * FROM blocked_numbers ORDER BY blockedAt DESC")
+    fun observeAllBlocked(): Flow<List<BlockedNumberEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM blocked_numbers WHERE normalizedNumber = :normalizedNumber)")
+    suspend fun isBlocked(normalizedNumber: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun blockNumber(entity: BlockedNumberEntity)
+
+    @Query("DELETE FROM blocked_numbers WHERE normalizedNumber = :normalizedNumber")
+    suspend fun unblockNumber(normalizedNumber: String)
+}
+
+@Dao
+interface SpeedDialDao {
+    @Query("SELECT * FROM speed_dials ORDER BY digit ASC")
+    fun observeAllSpeedDials(): Flow<List<SpeedDialEntity>>
+
+    @Query("SELECT * FROM speed_dials WHERE digit = :digit LIMIT 1")
+    suspend fun getByDigit(digit: Int): SpeedDialEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSpeedDial(entity: SpeedDialEntity)
+
+    @Query("DELETE FROM speed_dials WHERE digit = :digit")
+    suspend fun deleteByDigit(digit: Int)
 }

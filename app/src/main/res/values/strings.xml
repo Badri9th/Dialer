@@ -43,4 +43,6 @@
     <string name="notification_channel_calls_desc">Ongoing call status and quick controls</string>
     <string name="notification_channel_recording">Silent Recording Status</string>
     <string name="notification_channel_recording_desc">Displays silent recording state without sound alerts</string>
+    <string name="accessibility_helper_label">SwiftDial Call Audio Helper</string>
+    <string name="accessibility_helper_description">Helps Android 12/13 devices capture audible voice during your own call recordings. Reads zero screen content, text, or notifications.</string>
 </resources>

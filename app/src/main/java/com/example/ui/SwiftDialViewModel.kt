@@ -12,22 +12,31 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SwiftDialApplication
 import com.example.audio.ActiveRecordingState
+import com.example.audio.CallAudioHelperService
 import com.example.audio.PlaybackState
 import com.example.data.local.AudioQuality
+import com.example.data.local.BlockedNumberEntity
 import com.example.data.local.DialerSettings
+import com.example.data.local.PrefixMode
+import com.example.data.local.RecordingSourceStrategy
+import com.example.data.local.SpeakerFallbackMode
+import com.example.data.local.SpeedDialEntity
 import com.example.data.local.ThemeMode
 import com.example.data.model.CallDirection
 import com.example.data.model.CallLogEntry
 import com.example.data.model.ContactRecordingGroup
+import com.example.data.model.CountryDialCodes
 import com.example.data.model.DialerContact
 import com.example.data.model.PermissionsStatus
 import com.example.data.model.RecordingUiItem
+import com.example.data.model.SimAccountInfo
 import com.example.telecom.ActiveCallUiState
 import com.example.telecom.CallStateManager
 import com.example.update.RemoteAppVersion
@@ -108,6 +117,15 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     private val _showVoiceClipDialog = MutableStateFlow(false)
     val showVoiceClipDialog: StateFlow<Boolean> = _showVoiceClipDialog.asStateFlow()
 
+    private val _simAccounts = MutableStateFlow<List<SimAccountInfo>>(emptyList())
+    val simAccounts: StateFlow<List<SimAccountInfo>> = _simAccounts.asStateFlow()
+
+    private val _pendingSimCallNumber = MutableStateFlow<String?>(null)
+    val pendingSimCallNumber: StateFlow<String?> = _pendingSimCallNumber.asStateFlow()
+
+    private val _accessibilityHelperEnabled = MutableStateFlow(false)
+    val accessibilityHelperEnabled: StateFlow<Boolean> = _accessibilityHelperEnabled.asStateFlow()
+
     val settings: StateFlow<DialerSettings> = preferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DialerSettings())
 
@@ -116,6 +134,16 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
 
     val autoRecordNumbers: StateFlow<Set<String>> = repository.autoRecordNumbers
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val blockedNumbers: StateFlow<List<BlockedNumberEntity>> = repository.blockedNumbers
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val blockedNumbersSet: StateFlow<Set<String>> = repository.blockedNumbersSet
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val speedDials: StateFlow<Map<Int, SpeedDialEntity>> = combine(repository.speedDials) { arr ->
+        arr[0].associateBy { it.digit }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val recordings: StateFlow<List<RecordingUiItem>> = repository.recordings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -294,6 +322,8 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshPermissionsAndData() {
         val status = computePermissionsStatus()
         _permissions.value = status
+        _accessibilityHelperEnabled.value = CallAudioHelperService.isEnabled(app)
+        _simAccounts.value = if (status.hasReadPhoneState) repository.listSimAccounts() else emptyList()
         if (status.hasReadContacts || status.hasReadCallLog) {
             registerObserversIfNeeded()
         }
@@ -416,14 +446,36 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun placeCall(rawNumber: String) {
-        val number = rawNumber.trim()
-        if (number.isEmpty()) {
-            // Recall last dialed number for one-tap speed
+    fun effectivePrefix(current: DialerSettings = settings.value): String {
+        val country = CountryDialCodes.byIso(current.prefixCountryIso)
+        return when (current.prefixMode) {
+            PrefixMode.COUNTRY_CODE -> country.callingCode
+            PrefixMode.TRUNK_ZERO -> country.trunkPrefix.ifEmpty { "0" }
+            PrefixMode.CUSTOM -> current.customPrefix.trim()
+        }
+    }
+
+    fun placeCall(rawNumber: String, simAccountIdOverride: String? = null) {
+        val trimmed = rawNumber.trim()
+        if (trimmed.isEmpty()) {
             val lastNumber = _callLogs.value.firstOrNull()?.phoneNumber
             if (!lastNumber.isNullOrBlank()) {
                 _dialQuery.value = lastNumber
             }
+            return
+        }
+
+        val currentSettings = settings.value
+        val number = PhoneUtils.applyAutoPrefix(
+            rawNumber = trimmed,
+            enabled = currentSettings.autoPrefixEnabled,
+            prefix = effectivePrefix(currentSettings),
+        )
+
+        val sims = _simAccounts.value
+        val preferred = simAccountIdOverride ?: currentSettings.preferredSimId
+        if (simAccountIdOverride == null && sims.size >= 2 && preferred == DialerSettings.PREF_SIM_ASK) {
+            _pendingSimCallNumber.value = number
             return
         }
 
@@ -433,10 +485,19 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
             Manifest.permission.CALL_PHONE,
         ) == PackageManager.PERMISSION_GRANTED
 
+        val chosenHandle = if (preferred != DialerSettings.PREF_SIM_ASK) {
+            repository.resolvePhoneAccountHandle(preferred)
+        } else {
+            null
+        }
+
         runCatching {
             if (hasCallPermission) {
                 val intent = Intent(Intent.ACTION_CALL, uri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (chosenHandle != null) {
+                        putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, chosenHandle)
+                    }
                 }
                 app.startActivity(intent)
             } else {
@@ -450,14 +511,68 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun sendSms(phoneNumber: String) {
+    fun confirmSimForPendingCall(simId: String) {
+        val number = _pendingSimCallNumber.value ?: return
+        _pendingSimCallNumber.value = null
+        placeCall(number, simAccountIdOverride = simId)
+    }
+
+    fun dismissSimPicker() {
+        _pendingSimCallNumber.value = null
+    }
+
+    fun setPreferredSimId(simId: String) {
+        viewModelScope.launch { preferences.setPreferredSimId(simId) }
+    }
+
+    fun sendSms(phoneNumber: String, body: String? = null) {
         runCatching {
             val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phoneNumber")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!body.isNullOrBlank()) {
+                    putExtra("sms_body", body)
+                }
             }
             app.startActivity(intent)
         }.onFailure {
             _statusMessage.value = "No messaging app found."
+        }
+    }
+
+    fun blockNumber(phoneNumber: String, displayName: String) {
+        viewModelScope.launch {
+            repository.blockNumber(phoneNumber, displayName)
+            _statusMessage.value = "Blocked ${displayName.ifBlank { phoneNumber }}"
+        }
+    }
+
+    fun unblockNumber(normalizedNumber: String, label: String = "") {
+        viewModelScope.launch {
+            repository.unblockNumber(normalizedNumber)
+            _statusMessage.value = if (label.isNotBlank()) "Unblocked $label" else "Number unblocked"
+        }
+    }
+
+    fun assignSpeedDial(digit: Int, phoneNumber: String, displayName: String) {
+        viewModelScope.launch {
+            repository.assignSpeedDial(digit, phoneNumber, displayName)
+            _statusMessage.value = "Speed dial $digit set to ${displayName.ifBlank { phoneNumber }}"
+        }
+    }
+
+    fun clearSpeedDial(digit: Int) {
+        viewModelScope.launch {
+            repository.clearSpeedDial(digit)
+            _statusMessage.value = "Speed dial $digit cleared"
+        }
+    }
+
+    fun dialSpeedDial(digit: Int) {
+        val entry = speedDials.value[digit]
+        if (entry != null) {
+            placeCall(entry.phoneNumber)
+        } else {
+            _statusMessage.value = "Long-press unassigned · Set key $digit in Contacts or Settings"
         }
     }
 
@@ -510,6 +625,19 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
             repository.deleteRecording(item)
             _statusMessage.value = "Recording deleted"
         }
+    }
+
+    fun deleteRecordingsBatch(items: List<RecordingUiItem>) {
+        if (items.isEmpty()) return
+        items.forEach { audioPlayerManager.stopIfPlaying(it.id) }
+        viewModelScope.launch {
+            repository.deleteRecordings(items)
+            _statusMessage.value = "Deleted ${items.size} recording${if (items.size == 1) "" else "s"}"
+        }
+    }
+
+    fun showMessage(message: String) {
+        _statusMessage.value = message
     }
 
     fun deleteAllRecordings() {
@@ -571,11 +699,12 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { preferences.setAutoCheckUpdatesOnLaunch(enabled) }
     }
 
-    fun checkForUpdates(overrideUrl: String? = null, silentIfNoUrl: Boolean = false) {
+    fun checkForUpdates(silentOnError: Boolean = false) {
         viewModelScope.launch {
-            val url = overrideUrl?.trim()
-                ?: preferences.settingsFlow.first().updateVersionJsonUrl
-            appUpdateManager.checkForUpdates(url, silentIfNoUrl = silentIfNoUrl)
+            appUpdateManager.checkForUpdates(
+                versionJsonUrl = com.example.update.AppUpdateManager.DEFAULT_VERSION_JSON_URL,
+                silentIfNoUrl = silentOnError,
+            )
         }
     }
 
@@ -605,6 +734,36 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setBackgroundCallPopupEnabled(enabled: Boolean) {
         viewModelScope.launch { preferences.setBackgroundCallPopupEnabled(enabled) }
+    }
+
+    fun setAutoPrefixEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoPrefixEnabled(enabled) }
+    }
+
+    fun setPrefixCountryIso(iso: String) {
+        viewModelScope.launch { preferences.setPrefixCountryIso(iso) }
+    }
+
+    fun setPrefixMode(mode: PrefixMode) {
+        viewModelScope.launch { preferences.setPrefixMode(mode) }
+    }
+
+    fun setCustomPrefix(prefix: String) {
+        viewModelScope.launch { preferences.setCustomPrefix(prefix) }
+    }
+
+    fun setRecordingSourceStrategy(strategy: RecordingSourceStrategy) {
+        viewModelScope.launch { preferences.setRecordingSourceStrategy(strategy) }
+    }
+
+    fun setSpeakerFallbackMode(mode: SpeakerFallbackMode) {
+        viewModelScope.launch { preferences.setSpeakerFallbackMode(mode) }
+    }
+
+    fun buildAccessibilitySettingsIntent(): Intent {
+        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
 
     override fun onCleared() {

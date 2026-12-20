@@ -36,22 +36,34 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapCalls
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,17 +87,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.ActiveRecordingState
+import com.example.audio.RecordingAudioHealth
+import com.example.data.model.QuickSmsReplies
 import com.example.telecom.ActiveCallPhase
 import com.example.telecom.ActiveCallUiState
 import com.example.telecom.CallStateManager
+import com.example.telecom.SecondaryCallUiState
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.PulsingRecordDot
 import com.example.ui.theme.CallAcceptEmerald
 import com.example.ui.theme.CallEndCrimson
+import com.example.ui.theme.CallMissedAmber
 import com.example.ui.theme.RecordDotRed
 import com.example.util.PhoneUtils
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveCallScreen(
     callState: ActiveCallUiState,
@@ -94,6 +111,7 @@ fun ActiveCallScreen(
 ) {
     BackHandler(onBack = onMinimize)
     var showDtmfPad by remember { mutableStateOf(false) }
+    var showQuickSmsSheet by remember { mutableStateOf(false) }
 
     val isRinging = callState.phase == ActiveCallPhase.RINGING
     val isDialing = callState.phase == ActiveCallPhase.DIALING
@@ -156,6 +174,11 @@ fun ActiveCallScreen(
                 }
 
                 AnimatedVisibility(visible = recordingState.isRecording) {
+                    val recSuffix = when {
+                        recordingState.audioHealth == RecordingAudioHealth.RETRYING_SOURCE -> "Adjusting…"
+                        recordingState.speakerFallbackActive -> "Speaker"
+                        else -> "Silent"
+                    }
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = RecordDotRed.copy(alpha = 0.18f),
@@ -172,7 +195,7 @@ fun ActiveCallScreen(
                             PulsingRecordDot(size = 7.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "REC ${PhoneUtils.formatDuration(recordingState.elapsedMs)} · Silent",
+                                text = "REC ${PhoneUtils.formatDuration(recordingState.elapsedMs)} · $recSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFFC2CC),
                             )
@@ -202,7 +225,66 @@ fun ActiveCallScreen(
                 }
             }
 
-            Spacer(Modifier.height(34.dp))
+            // Blank-audio rescue pill (only appears when Android silences every non-speaker source)
+            AnimatedVisibility(
+                visible = recordingState.isRecording &&
+                    !callState.isPreview &&
+                    recordingState.audioHealth == RecordingAudioHealth.SILENT_WARNING,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = CallMissedAmber.copy(alpha = 0.18f),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .minimumInteractiveComponentSize()
+                        .border(
+                            width = 1.dp,
+                            color = CallMissedAmber.copy(alpha = 0.50f),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !isSpeaker) {
+                            CallStateManager.enableSpeakerForRecording()
+                        }
+                        .testTag("active_call_silent_rescue_pill"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WarningAmber,
+                            contentDescription = "No audio detected",
+                            tint = CallMissedAmber,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isSpeaker) {
+                                "No audio detected on speaker"
+                            } else {
+                                "No audio detected · Tap Speaker"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFFDE68A),
+                        )
+                    }
+                }
+            }
+
+            // Call Waiting / Secondary Call Banner
+            callState.waitingCall?.let { waiting ->
+                Spacer(Modifier.height(10.dp))
+                WaitingCallBanner(
+                    waiting = waiting,
+                    onAnswerWaiting = { CallStateManager.answerWaitingCall() },
+                    onDeclineWaiting = { CallStateManager.declineWaitingCall() },
+                    onSwap = { CallStateManager.swapCalls() },
+                    onMerge = { CallStateManager.mergeCalls() },
+                )
+            }
+
+            Spacer(Modifier.height(26.dp))
 
             // Caller avatar with subtle minimal breathing ring during ringing/dialing
             Box(
@@ -244,7 +326,27 @@ fun ActiveCallScreen(
                     color = Color.White.copy(alpha = 0.56f),
                     letterSpacing = 0.8.sp,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
+            }
+
+            if (!callState.simLabel.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SimCard,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = callState.simLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.68f),
+                    )
+                }
             }
 
             CallPhaseTimer(
@@ -305,6 +407,41 @@ fun ActiveCallScreen(
             Spacer(Modifier.weight(1f))
 
             if (isRinging) {
+                // Quick SMS Reject chip right above Pick up & Hang up dock
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .border(
+                            width = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .clip(RoundedCornerShape(50))
+                        .clickable { showQuickSmsSheet = true }
+                        .testTag("active_call_quick_sms_button"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Message,
+                            contentDescription = "Reject with quick message",
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Reply with SMS",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.9f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+
                 // Ultra-minimal modern Pick up & Hang up dock
                 IncomingCallActionDock(
                     onHangUp = { CallStateManager.declineOrEndCall() },
@@ -410,6 +547,146 @@ fun ActiveCallScreen(
             }
 
             Spacer(Modifier.height(14.dp))
+        }
+    }
+
+    if (showQuickSmsSheet && isRinging) {
+        QuickSmsRejectSheet(
+            onSelectReply = { text ->
+                showQuickSmsSheet = false
+                CallStateManager.rejectWithSms(text)
+            },
+            onDismiss = { showQuickSmsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun WaitingCallBanner(
+    waiting: SecondaryCallUiState,
+    onAnswerWaiting: () -> Unit,
+    onDeclineWaiting: () -> Unit,
+    onSwap: () -> Unit,
+    onMerge: () -> Unit,
+) {
+    val isWaitingRinging = waiting.phase == ActiveCallPhase.RINGING
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White.copy(alpha = 0.11f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (isWaitingRinging) CallAcceptEmerald.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(18.dp),
+            ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = waiting.contactName.ifBlank { waiting.phoneNumber },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+                Text(
+                    text = if (isWaitingRinging) "Call waiting..." else "On hold",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isWaitingRinging) Color(0xFFBBF7D0) else Color.White.copy(alpha = 0.7f),
+                )
+            }
+            if (isWaitingRinging) {
+                IconButton(onClick = onDeclineWaiting, modifier = Modifier.testTag("waiting_call_decline")) {
+                    Icon(Icons.Filled.CallEnd, contentDescription = "Decline waiting call", tint = CallEndCrimson)
+                }
+                IconButton(onClick = onAnswerWaiting, modifier = Modifier.testTag("waiting_call_answer")) {
+                    Icon(Icons.Filled.Call, contentDescription = "Hold current and answer", tint = CallAcceptEmerald)
+                }
+            } else {
+                IconButton(onClick = onSwap, modifier = Modifier.testTag("waiting_call_swap")) {
+                    Icon(Icons.Filled.SwapCalls, contentDescription = "Swap calls", tint = Color.White)
+                }
+                IconButton(onClick = onMerge, modifier = Modifier.testTag("waiting_call_merge")) {
+                    Icon(Icons.Filled.CallMerge, contentDescription = "Merge calls", tint = Color(0xFF93C5FD))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuickSmsRejectSheet(
+    onSelectReply: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var customReply by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF121620),
+        contentColor = Color.White,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Decline & reply with SMS",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+            )
+            QuickSmsReplies.presets.forEachIndexed { idx, reply ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectReply(reply) }
+                        .testTag("quick_sms_preset_$idx"),
+                ) {
+                    Text(
+                        text = reply,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = customReply,
+                onValueChange = { customReply = it },
+                placeholder = { Text("Write a custom reply...", color = Color.White.copy(alpha = 0.5f)) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = CallAcceptEmerald,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { onSelectReply(customReply.trim()) },
+                enabled = customReply.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CallAcceptEmerald),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("quick_sms_send_custom"),
+            ) {
+                Text("Decline & Send", color = Color.White)
+            }
         }
     }
 }

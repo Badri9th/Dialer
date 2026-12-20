@@ -60,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,9 +79,13 @@ import com.example.data.local.ThemeMode
 import com.example.telecom.CallStateManager
 import com.example.ui.AppTab
 import com.example.ui.SwiftDialViewModel
+import com.example.ui.components.BlockedNumbersSheet
+import com.example.ui.components.CountryPickerSheet
+import com.example.ui.components.DualSimPickerDialog
 import com.example.ui.components.MiniPlaybackBar
 import com.example.ui.components.PermissionSetupBanner
 import com.example.ui.components.PulsingRecordDot
+import com.example.ui.components.SpeedDialSheet
 import com.example.ui.components.UpdatePopupDialog
 import com.example.ui.screens.ActiveCallScreen
 import com.example.ui.screens.ContactDetailSheet
@@ -163,6 +168,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
+    val context = LocalContext.current
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val dialQuery by viewModel.dialQuery.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -176,8 +182,14 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
     val allRecordings by viewModel.recordings.collectAsStateWithLifecycle()
     val autoRecordNumbers by viewModel.autoRecordNumbers.collectAsStateWithLifecycle()
     val autoRecordRules by viewModel.autoRecordRules.collectAsStateWithLifecycle()
+    val blockedNumbers by viewModel.blockedNumbers.collectAsStateWithLifecycle()
+    val blockedNumbersSet by viewModel.blockedNumbersSet.collectAsStateWithLifecycle()
+    val speedDials by viewModel.speedDials.collectAsStateWithLifecycle()
+    val simAccounts by viewModel.simAccounts.collectAsStateWithLifecycle()
+    val pendingSimCallNumber by viewModel.pendingSimCallNumber.collectAsStateWithLifecycle()
     val recordedNumbersSet by viewModel.recordedNumbersSet.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+    val accessibilityHelperEnabled by viewModel.accessibilityHelperEnabled.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
     val activeRecordingState by viewModel.activeRecordingState.collectAsStateWithLifecycle()
@@ -190,6 +202,9 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
 
     var searchExpanded by remember { mutableStateOf(false) }
     var checkedLaunchUpdate by remember { mutableStateOf(false) }
+    var showBlockedSheet by remember { mutableStateOf(false) }
+    var showSpeedDialSheet by remember { mutableStateOf(false) }
+    var showCountryPicker by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -221,10 +236,10 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
         installPermissionLauncher.launch(viewModel.buildInstallPermissionIntent())
     }
 
-    LaunchedEffect(settings.autoCheckUpdatesOnLaunch, settings.updateVersionJsonUrl) {
-        if (!checkedLaunchUpdate && settings.autoCheckUpdatesOnLaunch && settings.updateVersionJsonUrl.isNotBlank()) {
+    LaunchedEffect(settings.autoCheckUpdatesOnLaunch) {
+        if (!checkedLaunchUpdate && settings.autoCheckUpdatesOnLaunch) {
             checkedLaunchUpdate = true
-            viewModel.checkForUpdates(settings.updateVersionJsonUrl, silentIfNoUrl = true)
+            viewModel.checkForUpdates(silentOnError = true)
         }
     }
 
@@ -465,12 +480,20 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                                         dialQuery = dialQuery,
                                         t9Matches = t9Matches,
                                         autoRecordNumbers = autoRecordNumbers,
+                                        speedDials = speedDials,
+                                        simAccounts = simAccounts,
+                                        preferredSimId = settings.preferredSimId,
+                                        activeAutoPrefix = if (settings.autoPrefixEnabled) viewModel.effectivePrefix(settings) else null,
                                         dtmfEnabled = settings.dtmfKeypadTones,
                                         hapticEnabled = settings.hapticFeedback,
                                         onDigitPress = viewModel::appendDialDigit,
+                                        onPasteNumber = viewModel::setDialNumber,
+                                        onShowMessage = viewModel::showMessage,
+                                        onSpeedDialLongPress = viewModel::dialSpeedDial,
+                                        onSelectSim = viewModel::setPreferredSimId,
                                         onBackspace = viewModel::backspaceDialDigit,
                                         onClear = viewModel::clearDialQuery,
-                                        onCall = viewModel::placeCall,
+                                        onCall = { number -> viewModel.placeCall(number) },
                                         onOpenContact = viewModel::openContactDetail,
                                         onToggleAutoRecord = viewModel::toggleContactAutoRecord,
                                     )
@@ -481,10 +504,18 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                                         hasCallLogPermission = permissions.hasReadCallLog,
                                         recordedNumbersSet = recordedNumbersSet,
                                         autoRecordNumbers = autoRecordNumbers,
+                                        blockedNumbersSet = blockedNumbersSet,
                                         onFilterChange = viewModel::setRecentsFilter,
-                                        onCall = viewModel::placeCall,
-                                        onMessage = viewModel::sendSms,
+                                        onCall = { number -> viewModel.placeCall(number) },
+                                        onMessage = { number -> viewModel.sendSms(number) },
                                         onToggleAutoRecord = viewModel::toggleContactAutoRecord,
+                                        onToggleBlock = { number, name, block ->
+                                            if (block) {
+                                                viewModel.blockNumber(number, name)
+                                            } else {
+                                                viewModel.unblockNumber(com.example.util.PhoneUtils.normalizeNumber(number), name)
+                                            }
+                                        },
                                         onOpenDetails = viewModel::openContactDetailByNumber,
                                         onGrantPermission = launchPermissions,
                                     )
@@ -493,9 +524,11 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                                         contacts = filteredContacts,
                                         autoRecordNumbers = autoRecordNumbers,
                                         autoRecordRules = autoRecordRules,
+                                        blockedNumbersSet = blockedNumbersSet,
                                         recordedCounts = recordedCounts,
                                         hasContactsPermission = permissions.hasReadContacts,
-                                        onCall = viewModel::placeCall,
+                                        onCall = { number -> viewModel.placeCall(number) },
+                                        onMessage = { number -> viewModel.sendSms(number) },
                                         onToggleAutoRecord = viewModel::toggleContactAutoRecord,
                                         onOpenContact = viewModel::openContactDetail,
                                         onOpenNumberDetail = viewModel::openContactDetailByNumber,
@@ -515,6 +548,7 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                                         onToggleFavorite = viewModel::toggleFavoriteRecording,
                                         onShare = viewModel::shareRecording,
                                         onDelete = viewModel::deleteRecording,
+                                        onBatchDelete = viewModel::deleteRecordingsBatch,
                                         onToggleAutoRecord = viewModel::toggleContactAutoRecord,
                                         onOpenContactByNumber = viewModel::openContactDetailByNumber,
                                         onOpenVoiceClipRecorder = { viewModel.setShowVoiceClipDialog(true) },
@@ -537,6 +571,9 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                 settings = settings,
                 permissions = permissions,
                 updateState = updateState,
+                simAccounts = simAccounts,
+                blockedCount = blockedNumbers.size,
+                speedDialCount = speedDials.size,
                 recordingCount = allRecordings.size,
                 totalStorageBytes = totalStorageBytes,
                 onGrantPermissions = launchPermissions,
@@ -548,13 +585,25 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                 onAutoAnswerDelayChange = viewModel::setAutoAnswerDelaySeconds,
                 onBackgroundPopupChange = viewModel::setBackgroundCallPopupEnabled,
                 onTestIncomingCall = { CallStateManager.startPreviewIncomingCall() },
+                onPreferredSimChange = viewModel::setPreferredSimId,
+                onOpenBlockedNumbers = { showBlockedSheet = true },
+                onOpenSpeedDials = { showSpeedDialSheet = true },
+                onAutoPrefixEnabledChange = viewModel::setAutoPrefixEnabled,
+                onOpenCountryPicker = { showCountryPicker = true },
+                onPrefixModeChange = viewModel::setPrefixMode,
+                onCustomPrefixChange = viewModel::setCustomPrefix,
                 onDtmfTonesChange = viewModel::setDtmfKeypadTones,
                 onHapticsChange = viewModel::setHapticFeedback,
                 onAudioQualityChange = viewModel::setAudioQuality,
+                accessibilityHelperEnabled = accessibilityHelperEnabled,
+                onOpenAccessibilitySettings = {
+                    runCatching { context.startActivity(viewModel.buildAccessibilitySettingsIntent()) }
+                },
+                onRecordingSourceStrategyChange = viewModel::setRecordingSourceStrategy,
+                onSpeakerFallbackModeChange = viewModel::setSpeakerFallbackMode,
                 onDynamicColorChange = viewModel::setDynamicColor,
-                onUpdateUrlChange = viewModel::setUpdateVersionJsonUrl,
                 onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdatesOnLaunch,
-                onCheckForUpdates = { url -> viewModel.checkForUpdates(overrideUrl = url, silentIfNoUrl = false) },
+                onCheckForUpdates = { viewModel.checkForUpdates(silentOnError = false) },
                 onDeleteAllRecordings = viewModel::deleteAllRecordings,
                 onBack = { viewModel.setShowSettings(false) },
             )
@@ -580,15 +629,34 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
             allRecordings.filter { it.normalizedNumber == contact.normalizedNumber }
         }
         val isAuto = contact.normalizedNumber in autoRecordNumbers
+        val isBlocked = contact.normalizedNumber in blockedNumbersSet
+        val assignedDigit = speedDials.entries.firstOrNull {
+            it.value.normalizedNumber == contact.normalizedNumber
+        }?.key
         ContactDetailSheet(
             contact = contact,
             isAutoRecord = isAuto,
+            isBlocked = isBlocked,
+            assignedSpeedDialDigit = assignedDigit,
             contactRecordings = contactClips,
             playbackState = playbackState,
-            onCall = viewModel::placeCall,
-            onMessage = viewModel::sendSms,
+            onCall = { number -> viewModel.placeCall(number) },
+            onMessage = { number -> viewModel.sendSms(number) },
             onToggleAutoRecord = { enabled ->
                 viewModel.toggleContactAutoRecord(contact.phoneNumber, contact.displayName, enabled)
+            },
+            onToggleBlock = { block ->
+                if (block) {
+                    viewModel.blockNumber(contact.phoneNumber, contact.displayName)
+                } else {
+                    viewModel.unblockNumber(contact.normalizedNumber, contact.displayName)
+                }
+            },
+            onAssignSpeedDial = { digit ->
+                viewModel.assignSpeedDial(digit, contact.phoneNumber, contact.displayName)
+            },
+            onClearSpeedDial = { digit ->
+                viewModel.clearSpeedDial(digit)
             },
             onPlayPause = { viewModel.audioPlayerManager.togglePlay(it) },
             onSeek = { viewModel.audioPlayerManager.seekTo(it) },
@@ -597,6 +665,41 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
             onShare = viewModel::shareRecording,
             onDelete = viewModel::deleteRecording,
             onDismiss = viewModel::closeContactDetail,
+        )
+    }
+
+    pendingSimCallNumber?.let { number ->
+        DualSimPickerDialog(
+            phoneNumber = number,
+            simAccounts = simAccounts,
+            onSelectSim = viewModel::confirmSimForPendingCall,
+            onDismiss = viewModel::dismissSimPicker,
+        )
+    }
+
+    if (showBlockedSheet) {
+        BlockedNumbersSheet(
+            blockedNumbers = blockedNumbers,
+            onBlockNumber = viewModel::blockNumber,
+            onUnblockNumber = viewModel::unblockNumber,
+            onDismiss = { showBlockedSheet = false },
+        )
+    }
+
+    if (showSpeedDialSheet) {
+        SpeedDialSheet(
+            speedDials = speedDials,
+            onAssign = viewModel::assignSpeedDial,
+            onClear = viewModel::clearSpeedDial,
+            onDismiss = { showSpeedDialSheet = false },
+        )
+    }
+
+    if (showCountryPicker) {
+        CountryPickerSheet(
+            selectedIso = settings.prefixCountryIso,
+            onSelectCountry = viewModel::setPrefixCountryIso,
+            onDismiss = { showCountryPicker = false },
         )
     }
 

@@ -91,4 +91,42 @@ object PhoneUtils {
             else -> input
         }
     }
+
+    /**
+     * Strips formatting/text from pasted clipboard content while preserving dialable chars.
+     */
+    fun sanitizeDialInput(raw: String): String {
+        if (raw.isBlank()) return ""
+        val trimmed = raw.trim()
+        val sb = StringBuilder()
+        trimmed.forEach { ch ->
+            when {
+                ch.isDigit() || ch == '*' || ch == '#' -> sb.append(ch)
+                ch == '+' && sb.isEmpty() -> sb.append(ch)
+            }
+        }
+        return sb.toString().take(32)
+    }
+
+    /**
+     * Safely prepends the active prefix on call placement when the dialed number is a local
+     * number (no leading + or 0, no MMI symbols, and at least 6 digits so emergency/short codes
+     * like 112, 911, 100 are never modified).
+     */
+    fun applyAutoPrefix(
+        rawNumber: String,
+        enabled: Boolean,
+        prefix: String,
+    ): String {
+        val cleaned = rawNumber.trim()
+        if (!enabled || cleaned.isEmpty()) return cleaned
+        val effectivePrefix = prefix.trim()
+        if (effectivePrefix.isEmpty()) return cleaned
+        if (cleaned.startsWith("+") || cleaned.startsWith("0")) return cleaned
+        if (cleaned.contains('*') || cleaned.contains('#')) return cleaned
+        val digitCount = cleaned.count { it.isDigit() }
+        if (digitCount < 6) return cleaned
+        return if (cleaned.startsWith(effectivePrefix)) cleaned else "$effectivePrefix$cleaned"
+    }
 }
+

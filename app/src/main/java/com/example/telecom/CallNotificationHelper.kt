@@ -6,11 +6,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
 import android.telecom.CallAudioState
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.util.PhoneUtils
+import kotlin.math.abs
 
 object CallNotificationHelper {
     const val CHANNEL_INCOMING_CALLS = "swiftdial_incoming_calls"
@@ -18,24 +30,36 @@ object CallNotificationHelper {
     const val CHANNEL_RECORDING = "swiftdial_silent_recording"
     const val NOTIFICATION_ID_CALL = 4101
 
+    private const val COLOR_EMERALD_ANSWER = 0xFF10B981.toInt()
+    private const val COLOR_CRIMSON_DECLINE = 0xFFEF4444.toInt()
+    private const val COLOR_CALL_BLUE = 0xFF3B82F6.toInt()
+
+    // Cohesive dual-stop gradients matching SwiftDial's ContactAvatar palette
+    private val avatarGradients = listOf(
+        0xFF3B82F6.toInt() to 0xFF1D4ED8.toInt(), // Cobalt
+        0xFF14B8A6.toInt() to 0xFF0F766E.toInt(), // Teal
+        0xFF8B5CF6.toInt() to 0xFF6D28D9.toInt(), // Violet
+        0xFFEC4899.toInt() to 0xFFBE185D.toInt(), // Rose
+        0xFFF97316.toInt() to 0xFFC2410C.toInt(), // Amber-Orange
+        0xFF10B981.toInt() to 0xFF047857.toInt(), // Emerald
+        0xFF6366F1.toInt() to 0xFF4338CA.toInt(), // Indigo
+    )
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
-        // Incoming heads-up channel — sound/vibration handled deterministically by IncomingRingerManager
-        // (no setSound(null) forced on ongoing silence flags, high priority pop-up over other apps).
         val incomingChannel = NotificationChannel(
             CHANNEL_INCOMING_CALLS,
             "Incoming Calls",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Heads-up incoming call alerts with Pick up and Hang up actions"
+            description = "Heads-up incoming call banner with Answer and Decline actions"
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             enableVibration(true)
             setSound(null, null) // Avoids double-ringing alongside IncomingRingerManager
         }
 
-        // Ongoing call channel — strictly silent so active calls & recording have ZERO beeps/prompts.
         val ongoingChannel = NotificationChannel(
             CHANNEL_ONGOING_CALLS,
             context.getString(R.string.notification_channel_calls),
@@ -82,33 +106,56 @@ object CallNotificationHelper {
         )
 
         val isRinging = callState.phase == ActiveCallPhase.RINGING
+        val isActive = callState.phase == ActiveCallPhase.ACTIVE
         val channelId = if (isRinging) CHANNEL_INCOMING_CALLS else CHANNEL_ONGOING_CALLS
 
-        val statusLabel = when {
-            isRinging && callState.autoAnswerRemainingSec != null ->
-                "Auto-answering in ${callState.autoAnswerRemainingSec}s..."
-            isRinging && callState.isPreview -> "Incoming call (Test Preview)"
-            isRinging -> "Incoming call"
-            callState.phase == ActiveCallPhase.DIALING -> "Calling..."
-            callState.phase == ActiveCallPhase.ACTIVE -> if (isRecording) "Ongoing · Silent rec" else "Ongoing call"
-            callState.phase == ActiveCallPhase.HOLDING -> "On hold"
-            callState.phase == ActiveCallPhase.DISCONNECTED -> "Call ended"
-            else -> "Call"
+        val displayName = formatCallerDisplayName(callState.contactName, callState.phoneNumber)
+        val hasSeparateNumber = callState.phoneNumber.isNotBlank() &&
+            !callState.contactName.equals(callState.phoneNumber, ignoreCase = true)
+
+        val statusLabel = buildString {
+            when {
+                isRinging && callState.autoAnswerRemainingSec != null ->
+                    append("Auto-answer in ${callState.autoAnswerRemainingSec}s")
+                isRinging && callState.isPreview -> append("Incoming call · Preview")
+                isRinging -> append("Incoming call")
+                callState.phase == ActiveCallPhase.DIALING -> append("Calling…")
+                isActive && isRecording -> append("Recording silently")
+                isActive -> append("Ongoing call")
+                callState.phase == ActiveCallPhase.HOLDING -> append("On hold")
+                callState.phase == ActiveCallPhase.DISCONNECTED -> append("Call ended")
+                else -> append("Call")
+            }
+            if (!callState.simLabel.isNullOrBlank()) {
+                append(" · ")
+                append(callState.simLabel.substringBefore(" ·"))
+            }
+        }
+
+        val avatarBitmap = createCallerAvatarBitmap(
+            name = callState.contactName,
+            fallbackNumber = callState.phoneNumber,
+            sizePx = 192,
+        )
+
+        val callerPerson = Person.Builder()
+            .setName(displayName)
+            .setIcon(IconCompat.createWithBitmap(avatarBitmap))
+            .setImportant(true)
+            .build()
+
+        val accentColor = when {
+            isRinging -> COLOR_EMERALD_ANSWER
+            isRecording -> COLOR_CRIMSON_DECLINE
+            else -> COLOR_CALL_BLUE
         }
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(
-                if (isRinging) android.R.drawable.sym_call_incoming else android.R.drawable.sym_call_outgoing,
-            )
-            .setContentTitle(callState.contactName.ifBlank { callState.phoneNumber.ifBlank { "Active call" } })
-            .setContentText(statusLabel)
-            .setSubText(
-                if (callState.phoneNumber.isNotBlank() && callState.contactName != callState.phoneNumber) {
-                    callState.phoneNumber
-                } else {
-                    null
-                },
-            )
+            .setSmallIcon(if (isRinging) R.drawable.ic_stat_call_ring else R.drawable.ic_stat_call)
+            .setLargeIcon(avatarBitmap)
+            .setColor(accentColor)
+            .setContentTitle(displayName)
+            .setContentText(if (hasSeparateNumber && isRinging) "${callState.phoneNumber} · $statusLabel" else statusLabel)
             .setOngoing(true)
             .setSilent(!isRinging)
             .setAutoCancel(false)
@@ -116,65 +163,135 @@ object CallNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPendingIntent)
+            .setOnlyAlertOnce(!isRinging)
 
         if (isRinging) {
             val answerPI = actionPendingIntent(context, CallActionReceiver.ACTION_ANSWER, 101)
             val declinePI = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE_OR_END, 102)
-            builder.addAction(
-                NotificationCompat.Action.Builder(
-                    android.R.drawable.ic_menu_call,
-                    "Pick up",
-                    answerPI,
-                ).build(),
-            )
-            builder.addAction(
-                NotificationCompat.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    "Hang up",
-                    declinePI,
-                ).build(),
-            )
+
+            val callStyle = NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePI, answerPI)
+                .setAnswerButtonColorHint(COLOR_EMERALD_ANSWER)
+                .setDeclineButtonColorHint(COLOR_CRIMSON_DECLINE)
+            if (callState.autoAnswerRemainingSec != null) {
+                callStyle.setVerificationText("Auto-answer ${callState.autoAnswerRemainingSec}s")
+            } else if (!callState.simLabel.isNullOrBlank()) {
+                callStyle.setVerificationText(callState.simLabel)
+            }
+            builder.setStyle(callStyle)
+
             if (callState.autoAnswerRemainingSec != null) {
                 val cancelAutoPI = actionPendingIntent(context, CallActionReceiver.ACTION_CANCEL_AUTO_ANSWER, 103)
                 builder.addAction(
                     NotificationCompat.Action.Builder(
-                        android.R.drawable.ic_menu_revert,
+                        R.drawable.ic_call_decline_action,
                         "Cancel Auto",
                         cancelAutoPI,
                     ).build(),
                 )
             }
+
             if (useFullScreenIntent) {
                 builder.setFullScreenIntent(openPendingIntent, true)
             }
         } else if (
-            callState.phase == ActiveCallPhase.ACTIVE ||
+            isActive ||
             callState.phase == ActiveCallPhase.HOLDING ||
             callState.phase == ActiveCallPhase.DIALING
         ) {
             val isSpeaker = callState.audioRoute == CallAudioState.ROUTE_SPEAKER
             val speakerPI = actionPendingIntent(context, CallActionReceiver.ACTION_TOGGLE_SPEAKER, 104)
             val endPI = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE_OR_END, 105)
+
+            val callStyle = NotificationCompat.CallStyle.forOngoingCall(callerPerson, endPI)
+                .setDeclineButtonColorHint(COLOR_CRIMSON_DECLINE)
+            if (isRecording) {
+                callStyle.setVerificationText("REC · Silent")
+            } else if (!callState.simLabel.isNullOrBlank()) {
+                callStyle.setVerificationText(callState.simLabel)
+            }
+            builder.setStyle(callStyle)
+
             builder.addAction(
                 NotificationCompat.Action.Builder(
-                    android.R.drawable.ic_lock_silent_mode_off,
+                    R.drawable.ic_call_speaker_action,
                     if (isSpeaker) "Speaker ON" else "Speaker",
                     speakerPI,
                 ).build(),
             )
-            builder.addAction(
-                NotificationCompat.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    "Hang up",
-                    endPI,
-                ).build(),
-            )
-            if (callState.phase == ActiveCallPhase.ACTIVE && callState.connectedAtElapsedMs > 0L) {
-                builder.setUsesChronometer(true)
+
+            if (isActive && callState.connectedAtElapsedMs > 0L) {
+                val elapsedMs = (SystemClock.elapsedRealtime() - callState.connectedAtElapsedMs).coerceAtLeast(0L)
+                builder.setWhen(System.currentTimeMillis() - elapsedMs)
+                    .setUsesChronometer(true)
+                    .setShowWhen(true)
+            } else {
+                builder.setShowWhen(false)
             }
         }
 
         return builder.build()
+    }
+
+    /**
+     * Converts shouty ALL-CAPS contact labels (e.g. "KALAISELVI SEENIVASAN") into clean
+     * Title Case while leaving mixed-case names and phone numbers untouched.
+     */
+    private fun formatCallerDisplayName(contactName: String, phoneNumber: String): String {
+        val raw = contactName.ifBlank { phoneNumber.ifBlank { "Active call" } }.trim()
+        val letters = raw.filter { it.isLetter() }
+        val isAllUpper = letters.length >= 4 && letters.all { it.isUpperCase() }
+        if (!isAllUpper) return raw
+        return raw.lowercase().split(Regex("\\s+")).joinToString(" ") { word ->
+            word.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+        }
+    }
+
+    /**
+     * Generates a sharp circular gradient initials avatar so the notification card looks
+     * modern and cohesive across Android 12–15 OEM skins.
+     */
+    private fun createCallerAvatarBitmap(
+        name: String,
+        fallbackNumber: String,
+        sizePx: Int,
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val radius = sizePx / 2f
+
+        val key = (name.ifBlank { fallbackNumber }).hashCode()
+        val (startColor, endColor) = avatarGradients[abs(key) % avatarGradients.size]
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, sizePx.toFloat(), sizePx.toFloat(),
+                startColor, endColor,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawCircle(radius, radius, radius, bgPaint)
+
+        // Subtle luminous inner border for crisp separation on dark notification shades
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = sizePx * 0.03f
+            color = Color.argb(68, 255, 255, 255)
+        }
+        canvas.drawCircle(radius, radius, radius - ringPaint.strokeWidth / 2f, ringPaint)
+
+        val initials = PhoneUtils.getInitials(name, fallbackNumber)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = sizePx * if (initials.length <= 1) 0.44f else 0.36f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.02f
+        }
+        val fontMetrics = textPaint.fontMetrics
+        val baselineY = radius - (fontMetrics.ascent + fontMetrics.descent) / 2f
+        canvas.drawText(initials, radius, baselineY, textPaint)
+
+        return bitmap
     }
 
     private fun actionPendingIntent(context: Context, action: String, requestCode: Int): PendingIntent {

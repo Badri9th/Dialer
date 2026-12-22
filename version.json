@@ -1,9 +1,9 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2",
-  "apkUrl": "https://github.com/Badri9th/Dialer/releases/download/v1.2/SwiftDial-v1.2.apk",
-  "sha256": "3008cffe2553060221d78c0c5e520907856ae146ae52c45af14f7b51a3328c64",
-  "releaseNotes": "feat(telecom): enhance call notifications with avatars and custom icons",
-  "publishedAt": "2026-12-21T03:11:06Z",
+  "versionCode": 4,
+  "versionName": "1.3",
+  "apkUrl": "https://github.com/Badri9th/Dialer/releases/download/v1.3/SwiftDial-v1.3.apk",
+  "sha256": "f902a6e9a0055761ee0e57a96c33ca0cd4b6ddd886f08ab906f1845237ae1241",
+  "releaseNotes": "feat(recording): add Shizuku integration for privileged call audio capture",
+  "publishedAt": "2026-12-22T01:40:40Z",
   "mandatory": false
 }

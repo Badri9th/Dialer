@@ -8,9 +8,11 @@ import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.VideoProfile
+import android.util.Log
 import com.example.SwiftDialApplication
 import com.example.data.local.AudioQuality
 import com.example.data.local.SpeakerFallbackMode
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +64,10 @@ data class ActiveCallUiState(
  * quick SMS reject, and an interactive preview call test.
  */
 object CallStateManager {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w("CallStateManager", "Unhandled call coroutine error: ${throwable.message}", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     private var inCallService: InCallService? = null
     private var currentCall: Call? = null
@@ -238,6 +243,7 @@ object CallStateManager {
                 callState = _callState.value,
                 isRecording = false,
                 useFullScreenIntent = false,
+                allowCallStyle = false,
             )
             if (settings.autoAnswerEnabled) {
                 startAutoAnswerCountdown(settings.autoAnswerDelaySeconds)
@@ -816,12 +822,18 @@ object CallStateManager {
         scope.launch {
             val popupEnabled = app.preferences.settingsFlow.first().backgroundCallPopupEnabled
             val useFullScreen = !state.isPreview && !popupEnabled && !isAppInForeground
-            CallNotificationHelper.updateActiveNotification(
-                context = app,
-                callState = state,
-                isRecording = isRecording,
-                useFullScreenIntent = useFullScreen,
-            )
+            val service = inCallService as? SwiftInCallService
+            if (!state.isPreview && service != null) {
+                service.refreshForegroundNotification(useFullScreenIntent = useFullScreen)
+            } else {
+                CallNotificationHelper.updateActiveNotification(
+                    context = app,
+                    callState = state,
+                    isRecording = isRecording,
+                    useFullScreenIntent = false,
+                    allowCallStyle = false,
+                )
+            }
         }
     }
 

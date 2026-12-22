@@ -1,11 +1,13 @@
 package com.example.telecom
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -16,13 +18,14 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
 import android.telecom.CallAudioState
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.util.PhoneUtils
-import kotlin.math.abs
 
 object CallNotificationHelper {
     const val CHANNEL_INCOMING_CALLS = "swiftdial_incoming_calls"
@@ -47,43 +50,46 @@ object CallNotificationHelper {
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val incomingChannel = NotificationChannel(
+                CHANNEL_INCOMING_CALLS,
+                "Incoming Calls",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Heads-up incoming call banner with Answer and Decline actions"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(true)
+                setSound(null, null) // Avoids double-ringing alongside IncomingRingerManager
+            }
 
-        val incomingChannel = NotificationChannel(
-            CHANNEL_INCOMING_CALLS,
-            "Incoming Calls",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "Heads-up incoming call banner with Answer and Decline actions"
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            enableVibration(true)
-            setSound(null, null) // Avoids double-ringing alongside IncomingRingerManager
+            val ongoingChannel = NotificationChannel(
+                CHANNEL_ONGOING_CALLS,
+                context.getString(R.string.notification_channel_calls),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = context.getString(R.string.notification_channel_calls_desc)
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+
+            val recChannel = NotificationChannel(
+                CHANNEL_RECORDING,
+                context.getString(R.string.notification_channel_recording),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = context.getString(R.string.notification_channel_recording_desc)
+                setSound(null, null)
+                enableVibration(false)
+            }
+
+            manager.createNotificationChannel(incomingChannel)
+            manager.createNotificationChannel(ongoingChannel)
+            manager.createNotificationChannel(recChannel)
+        }.onFailure {
+            Log.w("CallNotificationHelper", "Failed to create notification channels: ${it.message}")
         }
-
-        val ongoingChannel = NotificationChannel(
-            CHANNEL_ONGOING_CALLS,
-            context.getString(R.string.notification_channel_calls),
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = context.getString(R.string.notification_channel_calls_desc)
-            setSound(null, null)
-            enableVibration(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-
-        val recChannel = NotificationChannel(
-            CHANNEL_RECORDING,
-            context.getString(R.string.notification_channel_recording),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = context.getString(R.string.notification_channel_recording_desc)
-            setSound(null, null)
-            enableVibration(false)
-        }
-
-        manager.createNotificationChannel(incomingChannel)
-        manager.createNotificationChannel(ongoingChannel)
-        manager.createNotificationChannel(recChannel)
     }
 
     fun buildCallNotification(
@@ -91,6 +97,7 @@ object CallNotificationHelper {
         callState: ActiveCallUiState,
         isRecording: Boolean,
         useFullScreenIntent: Boolean,
+        allowCallStyle: Boolean = true,
     ): Notification {
         ensureChannels(context)
 
@@ -132,17 +139,13 @@ object CallNotificationHelper {
             }
         }
 
-        val avatarBitmap = createCallerAvatarBitmap(
-            name = callState.contactName,
-            fallbackNumber = callState.phoneNumber,
-            sizePx = 192,
-        )
-
-        val callerPerson = Person.Builder()
-            .setName(displayName)
-            .setIcon(IconCompat.createWithBitmap(avatarBitmap))
-            .setImportant(true)
-            .build()
+        val avatarBitmap = runCatching {
+            createCallerAvatarBitmap(
+                name = callState.contactName,
+                fallbackNumber = callState.phoneNumber,
+                sizePx = 192,
+            )
+        }.getOrNull()
 
         val accentColor = when {
             isRinging -> COLOR_EMERALD_ANSWER
@@ -152,7 +155,6 @@ object CallNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(if (isRinging) R.drawable.ic_stat_call_ring else R.drawable.ic_stat_call)
-            .setLargeIcon(avatarBitmap)
             .setColor(accentColor)
             .setContentTitle(displayName)
             .setContentText(if (hasSeparateNumber && isRinging) "${callState.phoneNumber} · $statusLabel" else statusLabel)
@@ -165,19 +167,59 @@ object CallNotificationHelper {
             .setContentIntent(openPendingIntent)
             .setOnlyAlertOnce(!isRinging)
 
+        if (avatarBitmap != null) {
+            builder.setLargeIcon(avatarBitmap)
+        }
+
+        // Android 12–15 strictly requires CallStyle notifications to either belong to an active
+        // foregroundServiceType="phoneCall" service or carry a fullScreenIntent.
+        // Preview notifications and fallback paths intentionally use standard actions so they
+        // never throw IllegalArgumentException on ColorOS / OxygenOS / Realme UI / AOSP.
+        val shouldUseCallStyle = allowCallStyle && !callState.isPreview
+
         if (isRinging) {
             val answerPI = actionPendingIntent(context, CallActionReceiver.ACTION_ANSWER, 101)
             val declinePI = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE_OR_END, 102)
 
-            val callStyle = NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePI, answerPI)
-                .setAnswerButtonColorHint(COLOR_EMERALD_ANSWER)
-                .setDeclineButtonColorHint(COLOR_CRIMSON_DECLINE)
-            if (callState.autoAnswerRemainingSec != null) {
-                callStyle.setVerificationText("Auto-answer ${callState.autoAnswerRemainingSec}s")
-            } else if (!callState.simLabel.isNullOrBlank()) {
-                callStyle.setVerificationText(callState.simLabel)
+            val appliedCallStyle = if (shouldUseCallStyle) {
+                runCatching {
+                    val personBuilder = Person.Builder()
+                        .setName(displayName)
+                        .setImportant(true)
+                    if (avatarBitmap != null) {
+                        personBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap))
+                    }
+                    val callStyle = NotificationCompat.CallStyle
+                        .forIncomingCall(personBuilder.build(), declinePI, answerPI)
+                        .setAnswerButtonColorHint(COLOR_EMERALD_ANSWER)
+                        .setDeclineButtonColorHint(COLOR_CRIMSON_DECLINE)
+                    if (callState.autoAnswerRemainingSec != null) {
+                        callStyle.setVerificationText("Auto-answer ${callState.autoAnswerRemainingSec}s")
+                    } else if (!callState.simLabel.isNullOrBlank()) {
+                        callStyle.setVerificationText(callState.simLabel)
+                    }
+                    builder.setStyle(callStyle)
+                }.isSuccess
+            } else {
+                false
             }
-            builder.setStyle(callStyle)
+
+            if (!appliedCallStyle) {
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        R.drawable.ic_call_decline_action,
+                        "Decline",
+                        declinePI,
+                    ).build(),
+                )
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        R.drawable.ic_stat_call,
+                        "Answer",
+                        answerPI,
+                    ).build(),
+                )
+            }
 
             if (callState.autoAnswerRemainingSec != null) {
                 val cancelAutoPI = actionPendingIntent(context, CallActionReceiver.ACTION_CANCEL_AUTO_ANSWER, 103)
@@ -190,8 +232,8 @@ object CallNotificationHelper {
                 )
             }
 
-            if (useFullScreenIntent) {
-                builder.setFullScreenIntent(openPendingIntent, true)
+            if (useFullScreenIntent && !callState.isPreview) {
+                runCatching { builder.setFullScreenIntent(openPendingIntent, true) }
             }
         } else if (
             isActive ||
@@ -202,14 +244,37 @@ object CallNotificationHelper {
             val speakerPI = actionPendingIntent(context, CallActionReceiver.ACTION_TOGGLE_SPEAKER, 104)
             val endPI = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE_OR_END, 105)
 
-            val callStyle = NotificationCompat.CallStyle.forOngoingCall(callerPerson, endPI)
-                .setDeclineButtonColorHint(COLOR_CRIMSON_DECLINE)
-            if (isRecording) {
-                callStyle.setVerificationText("REC · Silent")
-            } else if (!callState.simLabel.isNullOrBlank()) {
-                callStyle.setVerificationText(callState.simLabel)
+            val appliedCallStyle = if (shouldUseCallStyle) {
+                runCatching {
+                    val personBuilder = Person.Builder()
+                        .setName(displayName)
+                        .setImportant(true)
+                    if (avatarBitmap != null) {
+                        personBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap))
+                    }
+                    val callStyle = NotificationCompat.CallStyle
+                        .forOngoingCall(personBuilder.build(), endPI)
+                        .setDeclineButtonColorHint(COLOR_CRIMSON_DECLINE)
+                    if (isRecording) {
+                        callStyle.setVerificationText("REC · Silent")
+                    } else if (!callState.simLabel.isNullOrBlank()) {
+                        callStyle.setVerificationText(callState.simLabel)
+                    }
+                    builder.setStyle(callStyle)
+                }.isSuccess
+            } else {
+                false
             }
-            builder.setStyle(callStyle)
+
+            if (!appliedCallStyle) {
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        R.drawable.ic_call_decline_action,
+                        "End",
+                        endPI,
+                    ).build(),
+                )
+            }
 
             builder.addAction(
                 NotificationCompat.Action.Builder(
@@ -260,7 +325,7 @@ object CallNotificationHelper {
         val radius = sizePx / 2f
 
         val key = (name.ifBlank { fallbackNumber }).hashCode()
-        val (startColor, endColor) = avatarGradients[abs(key) % avatarGradients.size]
+        val (startColor, endColor) = avatarGradients[(key and 0x7FFFFFFF) % avatarGradients.size]
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -311,17 +376,57 @@ object CallNotificationHelper {
         callState: ActiveCallUiState,
         isRecording: Boolean,
         useFullScreenIntent: Boolean,
+        allowCallStyle: Boolean = false,
     ) {
         if (!callState.hasCall) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(
-            NOTIFICATION_ID_CALL,
-            buildCallNotification(context, callState, isRecording, useFullScreenIntent),
-        )
+        val safeCallStyle = allowCallStyle && !callState.isPreview
+        val posted = runCatching {
+            manager.notify(
+                NOTIFICATION_ID_CALL,
+                buildCallNotification(
+                    context = context,
+                    callState = callState,
+                    isRecording = isRecording,
+                    useFullScreenIntent = useFullScreenIntent,
+                    allowCallStyle = safeCallStyle,
+                ),
+            )
+        }
+        if (posted.isFailure) {
+            val error = posted.exceptionOrNull()
+            Log.w("CallNotificationHelper", "Primary call notification failed, falling back: ${error?.message}")
+            if (safeCallStyle) {
+                runCatching {
+                    manager.notify(
+                        NOTIFICATION_ID_CALL,
+                        buildCallNotification(
+                            context = context,
+                            callState = callState,
+                            isRecording = isRecording,
+                            useFullScreenIntent = false,
+                            allowCallStyle = false,
+                        ),
+                    )
+                }.onFailure { fallbackErr ->
+                    Log.w("CallNotificationHelper", "Fallback call notification failed: ${fallbackErr.message}")
+                }
+            }
+        }
     }
 
     fun cancelCallNotification(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.cancel(NOTIFICATION_ID_CALL)
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            manager.cancel(NOTIFICATION_ID_CALL)
+        }.onFailure {
+            Log.w("CallNotificationHelper", "Cancel call notification failed: ${it.message}")
+        }
     }
 }

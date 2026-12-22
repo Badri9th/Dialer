@@ -8,9 +8,11 @@ import android.os.Build
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.SwiftDialApplication
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +21,10 @@ import kotlinx.coroutines.launch
 
 class SwiftInCallService : InCallService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w("SwiftInCallService", "Unhandled service coroutine error: ${throwable.message}", throwable)
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceExceptionHandler)
 
     private val callCallback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
@@ -36,7 +41,7 @@ class SwiftInCallService : InCallService() {
 
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
-        call.registerCallback(callCallback)
+        runCatching { call.registerCallback(callCallback) }
         val number = call.details?.handle?.schemeSpecificPart.orEmpty()
         CallStateManager.onCallAdded(call)
 
@@ -66,10 +71,10 @@ class SwiftInCallService : InCallService() {
 
     override fun onCallRemoved(call: Call) {
         super.onCallRemoved(call)
-        call.unregisterCallback(callCallback)
+        runCatching { call.unregisterCallback(callCallback) }
         CallStateManager.onCallRemoved(call)
         if (!CallStateManager.hasAnyCall) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         }
     }
 
@@ -90,9 +95,19 @@ class SwiftInCallService : InCallService() {
      * BEFORE MediaRecorder.start() runs so Android 12/13 never silences call recording.
      */
     fun promoteForegroundWithMicrophone(includeMicrophone: Boolean) {
-        updateForegroundNotification(
+        refreshForegroundNotification(
             useFullScreenIntent = false,
             forceIncludeMicrophone = includeMicrophone,
+        )
+    }
+
+    fun refreshForegroundNotification(
+        useFullScreenIntent: Boolean,
+        forceIncludeMicrophone: Boolean = false,
+    ) {
+        updateForegroundNotification(
+            useFullScreenIntent = useFullScreenIntent,
+            forceIncludeMicrophone = forceIncludeMicrophone,
         )
     }
 
@@ -101,28 +116,86 @@ class SwiftInCallService : InCallService() {
         forceIncludeMicrophone: Boolean = false,
     ) {
         val state = CallStateManager.callState.value
-        if (!state.hasCall) return
+        if (!state.hasCall || state.isPreview) return
         val isRecording = forceIncludeMicrophone || SwiftDialApplication.instance.recorderManager.state.value.isRecording
-        val notification = CallNotificationHelper.buildCallNotification(
+
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        val includeMicType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isRecording && hasMic
+
+        // Attempt 1: Full CallStyle notification via startForeground (preferred for Android 12+).
+        val primaryStarted = startForegroundSafely(
+            state = state,
+            isRecording = isRecording,
+            useFullScreenIntent = useFullScreenIntent,
+            allowCallStyle = true,
+            includeMicType = includeMicType,
+        )
+        if (primaryStarted) return
+
+        // Attempt 2: Retry without MICROPHONE FGS type in case Android rejected mic promotion.
+        if (includeMicType) {
+            val phoneOnlyStarted = startForegroundSafely(
+                state = state,
+                isRecording = isRecording,
+                useFullScreenIntent = useFullScreenIntent,
+                allowCallStyle = true,
+                includeMicType = false,
+            )
+            if (phoneOnlyStarted) return
+        }
+
+        // Attempt 3: Standard high-priority call notification via startForeground (no CallStyle).
+        val standardFgStarted = startForegroundSafely(
+            state = state,
+            isRecording = isRecording,
+            useFullScreenIntent = useFullScreenIntent,
+            allowCallStyle = false,
+            includeMicType = false,
+        )
+        if (standardFgStarted) return
+
+        // Attempt 4: Non-foreground standard notification fallback so user still sees controls.
+        CallNotificationHelper.updateActiveNotification(
             context = this,
             callState = state,
             isRecording = isRecording,
-            useFullScreenIntent = useFullScreenIntent,
+            useFullScreenIntent = false,
+            allowCallStyle = false,
         )
-        runCatching {
+    }
+
+    private fun startForegroundSafely(
+        state: ActiveCallUiState,
+        isRecording: Boolean,
+        useFullScreenIntent: Boolean,
+        allowCallStyle: Boolean,
+        includeMicType: Boolean,
+    ): Boolean {
+        return runCatching {
+            val notification = CallNotificationHelper.buildCallNotification(
+                context = this,
+                callState = state,
+                isRecording = isRecording,
+                useFullScreenIntent = useFullScreenIntent,
+                allowCallStyle = allowCallStyle,
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                val hasMic = ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isRecording && hasMic) {
+                if (includeMicType) {
                     type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 }
                 startForeground(CallNotificationHelper.NOTIFICATION_ID_CALL, notification, type)
             } else {
                 startForeground(CallNotificationHelper.NOTIFICATION_ID_CALL, notification)
             }
-        }
+        }.onFailure { err ->
+            Log.w(
+                "SwiftInCallService",
+                "startForeground failed (callStyle=$allowCallStyle, mic=$includeMicType): ${err.message}",
+            )
+        }.isSuccess
     }
 }

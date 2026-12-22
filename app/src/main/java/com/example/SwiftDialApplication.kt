@@ -6,6 +6,7 @@ import com.example.audio.CallRecorderManager
 import com.example.data.local.AppPreferences
 import com.example.data.local.SwiftDialDatabase
 import com.example.data.repository.SwiftDialRepository
+import com.example.shizuku.ShizukuManager
 import com.example.telecom.CallNotificationHelper
 import com.example.telecom.IncomingRingerManager
 import com.example.update.AppUpdateManager
@@ -33,6 +34,9 @@ class SwiftDialApplication : Application() {
     lateinit var incomingRingerManager: IncomingRingerManager
         private set
 
+    lateinit var shizukuManager: ShizukuManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -45,7 +49,8 @@ class SwiftDialApplication : Application() {
             speedDialDao = database.speedDialDao(),
         )
         preferences = AppPreferences(this)
-        recorderManager = CallRecorderManager(this)
+        shizukuManager = ShizukuManager(this).also { it.initialize() }
+        recorderManager = CallRecorderManager(this, shizukuManager)
         audioPlayerManager = AudioPlayerManager()
         appUpdateManager = AppUpdateManager(this)
         incomingRingerManager = IncomingRingerManager(this)

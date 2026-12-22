@@ -12,6 +12,8 @@ import androidx.core.content.ContextCompat
 import com.example.data.local.AudioQuality
 import com.example.data.local.CallRecordingEntity
 import com.example.data.local.RecordingSourceStrategy
+import com.example.shizuku.ShizukuManager
+import com.example.shizuku.ShizukuStartResult
 import com.example.util.PhoneUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +47,10 @@ data class ActiveRecordingState(
     val audioSourceUsed: String = "",
     val audioHealth: RecordingAudioHealth = RecordingAudioHealth.INITIALIZING,
     val speakerFallbackActive: Boolean = false,
+    val dspBypassApplied: Boolean = false,
+    val gainBoostUsed: Float = 1.0f,
+    val usingRawEngine: Boolean = false,
+    val usingShizuku: Boolean = false,
     val errorMessage: String? = null,
 )
 
@@ -52,16 +58,21 @@ data class RecordingDiagnosticResult(
     val sourceUsed: String,
     val peakAmplitude: Int,
     val wasSilent: Boolean,
+    val dspBypassApplied: Boolean,
+    val gainUsed: Float,
 )
 
 /**
  * Silent, zero-announcement call & voice recorder.
  * Intentionally plays NO start/stop audio prompt, NO TTS voice, and NO beep during calls.
  *
- * Includes Android 12/13 silence detection: monitors both OS client-silenced flags and
- * live amplitude samples, automatically switching audio sources when Android returns zeros.
+ * Uses RawCallAudioEngine (AudioRecord + AEC/NS/AGC bypass + PCM gain boost) for real calls
+ * with graceful MediaRecorder fallback, plus live source cycling for A/B testing during calls.
  */
-class CallRecorderManager(private val context: Context) {
+class CallRecorderManager(
+    private val context: Context,
+    private val shizukuManager: ShizukuManager? = null,
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -69,6 +80,7 @@ class CallRecorderManager(private val context: Context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
+    private var rawEngine: RawCallAudioEngine? = null
     private var mediaRecorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var sessionStartElapsedMs: Long = 0L
@@ -81,6 +93,12 @@ class CallRecorderManager(private val context: Context) {
     private var activeAudioSourceName: String = ""
     private var activeQuality: AudioQuality = AudioQuality.HIGH
     private var activePreferCallAudio: Boolean = true
+    private var activeBypassEffects: Boolean = true
+    private var activeGainBoost: Float = 1.0f
+    private var activeDspBypassApplied: Boolean = false
+    private var activeUsingRawEngine: Boolean = false
+    private var activeUsingShizuku: Boolean = false
+
     private var candidateQueue: List<Pair<Int, String>> = emptyList()
     private var currentCandidateIndex: Int = 0
     private var peakAmplitudeSeen: Int = 0
@@ -129,6 +147,9 @@ class CallRecorderManager(private val context: Context) {
         quality: AudioQuality = AudioQuality.HIGH,
         preferCallAudio: Boolean = true,
         sourceStrategy: RecordingSourceStrategy = RecordingSourceStrategy.AUTO,
+        bypassAudioEffects: Boolean = true,
+        gainBoost: Float = 2.0f,
+        useShizuku: Boolean = true,
         onAllSourcesSilent: (() -> Unit)? = null,
     ): Boolean {
         synchronized(lock) {
@@ -145,12 +166,50 @@ class CallRecorderManager(private val context: Context) {
             activeCallType = callType
             activeQuality = quality
             activePreferCallAudio = preferCallAudio
+            activeBypassEffects = preferCallAudio && bypassAudioEffects
+            activeGainBoost = if (preferCallAudio) gainBoost.coerceIn(1.0f, 4.0f) else 1.0f
+            activeUsingShizuku = false
             onAllSourcesSilentCallback = onAllSourcesSilent
             silenceCallbackFired = false
             peakAmplitudeSeen = 0
             sessionStartElapsedMs = SystemClock.elapsedRealtime()
             candidateQueue = buildCandidateSources(preferCallAudio, sourceStrategy)
             currentCandidateIndex = 0
+
+            // 0. If enabled & ready on a real call, try Shizuku privileged VOICE_CALL first
+            //    so both sides record cleanly even over earbuds/Bluetooth.
+            if (preferCallAudio && useShizuku && shizukuManager?.isReady() == true) {
+                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+                val safeNumber = PhoneUtils.normalizeNumber(activeNumber).ifEmpty { "clip" }.take(12)
+                val shizukuFile = File(recordingsDir(), "rec_${safeNumber}_shizuku_$timestamp.m4a")
+                when (val res = shizukuManager.startVoiceCallRecordingSync(
+                    outputFile = shizukuFile,
+                    sampleRate = activeQuality.sampleRate,
+                    bitRate = activeQuality.bitRate,
+                )) {
+                    is ShizukuStartResult.Started -> {
+                        rawEngine = null
+                        mediaRecorder = null
+                        outputFile = shizukuFile
+                        attemptStartElapsedMs = SystemClock.elapsedRealtime()
+                        currentCandidateIndex = -1
+                        activeAudioSourceName = res.sourceLabel
+                        activeDspBypassApplied = false
+                        activeUsingRawEngine = false
+                        activeUsingShizuku = true
+                        publishRecordingStartedLocked(res.sourceLabel, isRetry = false)
+                        return true
+                    }
+                    is ShizukuStartResult.Blocked -> {
+                        Log.w("CallRecorderManager", "Shizuku VOICE_CALL blocked by OS: ${res.reason}; falling back to RawCallAudioEngine")
+                        if (shizukuFile.exists()) runCatching { shizukuFile.delete() }
+                    }
+                    is ShizukuStartResult.Failed -> {
+                        Log.w("CallRecorderManager", "Shizuku VOICE_CALL failed: ${res.reason}; falling back to RawCallAudioEngine")
+                        if (shizukuFile.exists()) runCatching { shizukuFile.delete() }
+                    }
+                }
+            }
 
             val started = startWithCandidateLocked(fromIndex = 0, isRetry = false)
             if (!started) {
@@ -163,7 +222,29 @@ class CallRecorderManager(private val context: Context) {
     }
 
     /**
-     * Restarts active call capture from the best mic/call source after speakerphone is turned on,
+     * Live A/B test helper: cleanly saves the current call recording segment (tagged with its exact
+     * source name), advances to the next compatible audio source, and immediately starts a fresh
+     * silent segment on the same call without dropping or beeping.
+     */
+    fun cycleToNextSource(): CallRecordingEntity? {
+        synchronized(lock) {
+            if (!_state.value.isRecording || !activePreferCallAudio || candidateQueue.isEmpty()) {
+                return null
+            }
+            tickerJob?.cancel()
+            tickerJob = null
+
+            val savedEntity = finishActiveSegmentLocked()
+            val nextIdx = if (currentCandidateIndex < 0) 0 else (currentCandidateIndex + 1) % candidateQueue.size
+            peakAmplitudeSeen = 0
+            silenceCallbackFired = false
+            startWithCandidateLocked(fromIndex = nextIdx, isRetry = true)
+            return savedEntity
+        }
+    }
+
+    /**
+     * Restarts active call capture from mic-friendly sources after speakerphone is turned on,
      * keeping the user's call uninterrupted and silently re-checking audio health.
      */
     fun restartForSpeakerFallback() {
@@ -171,18 +252,20 @@ class CallRecorderManager(private val context: Context) {
             if (!_state.value.isRecording) return
             tickerJob?.cancel()
             tickerJob = null
-            releaseActiveRecorderLocked(deleteFile = true)
+            releaseActiveCaptureLocked(deleteFile = true)
 
             speakerFallbackActive = true
-            silenceCallbackFired = true // Don't loop speaker fallback twice
+            silenceCallbackFired = true
             peakAmplitudeSeen = 0
-            // When speakerphone is on, MIC / VOICE_RECOGNITION reliably pick up both voices.
-            candidateQueue = listOf(
-                MediaRecorder.AudioSource.MIC to "MIC",
-                MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
-                MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER",
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION",
-            )
+            candidateQueue = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
+                }
+                add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+                add(MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER")
+                add(MediaRecorder.AudioSource.MIC to "MIC")
+                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
+            }.distinctBy { it.first }
             currentCandidateIndex = 0
             startWithCandidateLocked(fromIndex = 0, isRetry = true)
         }
@@ -199,29 +282,34 @@ class CallRecorderManager(private val context: Context) {
             )
         }
 
-        val helperEnabled = CallAudioHelperService.isEnabled(context)
         val fullFallback = buildList {
-            if (helperEnabled) {
-                add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
-                add(MediaRecorder.AudioSource.MIC to "MIC")
-                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
-            } else {
-                add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
-                add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
-                add(MediaRecorder.AudioSource.MIC to "MIC")
-            }
-            add(MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER")
+            // ColorOS / OxygenOS / Realme UI: prioritize raw / recognition paths first so OEM
+            // VOICE_COMMUNICATION echo cancellers don't strip remote speakerphone audio.
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
             }
-            add(MediaRecorder.AudioSource.DEFAULT to "DEFAULT")
+            add(MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER")
+            add(MediaRecorder.AudioSource.MIC to "MIC")
+            add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
         }.distinctBy { it.first }
 
         return when (strategy) {
             RecordingSourceStrategy.AUTO -> fullFallback
+            RecordingSourceStrategy.UNPROCESSED -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    listOf(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED") +
+                        fullFallback.filterNot { it.first == MediaRecorder.AudioSource.UNPROCESSED }
+                } else {
+                    fullFallback
+                }
+            }
             RecordingSourceStrategy.VOICE_RECOGNITION -> listOf(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
             ) + fullFallback.filterNot { it.first == MediaRecorder.AudioSource.VOICE_RECOGNITION }
+            RecordingSourceStrategy.CAMCORDER -> listOf(
+                MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER",
+            ) + fullFallback.filterNot { it.first == MediaRecorder.AudioSource.CAMCORDER }
             RecordingSourceStrategy.MIC -> listOf(
                 MediaRecorder.AudioSource.MIC to "MIC",
             ) + fullFallback.filterNot { it.first == MediaRecorder.AudioSource.MIC }
@@ -232,12 +320,42 @@ class CallRecorderManager(private val context: Context) {
     }
 
     private fun startWithCandidateLocked(fromIndex: Int, isRetry: Boolean): Boolean {
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val safeNumber = PhoneUtils.normalizeNumber(activeNumber).ifEmpty { "clip" }.take(12)
 
         for (index in fromIndex until candidateQueue.size) {
             val (sourceId, sourceName) = candidateQueue[index]
-            val file = File(recordingsDir(), "rec_${safeNumber}_$timestamp.m4a")
+            val shortTag = shortSourceName(sourceName).lowercase(Locale.US)
+            val file = File(recordingsDir(), "rec_${safeNumber}_${shortTag}_$timestamp.m4a")
+
+            // 1. For real calls, prefer RawCallAudioEngine (AEC/NS/AGC bypass + PCM gain boost)
+            if (activePreferCallAudio) {
+                val engine = RawCallAudioEngine()
+                val rawOk = engine.start(
+                    audioSource = sourceId,
+                    requestedSampleRate = activeQuality.sampleRate,
+                    bitRate = activeQuality.bitRate,
+                    output = file,
+                    bypassAudioEffects = activeBypassEffects,
+                    gainBoost = activeGainBoost,
+                )
+                if (rawOk) {
+                    rawEngine = engine
+                    mediaRecorder = null
+                    outputFile = file
+                    attemptStartElapsedMs = SystemClock.elapsedRealtime()
+                    currentCandidateIndex = index
+                    activeAudioSourceName = sourceName
+                    activeDspBypassApplied = engine.dspBypassApplied
+                    activeUsingRawEngine = true
+                    activeUsingShizuku = false
+                    publishRecordingStartedLocked(sourceName, isRetry)
+                    return true
+                }
+                if (file.exists()) file.delete()
+            }
+
+            // 2. Graceful fallback to MediaRecorder (used for voice clips & incompatible codecs)
             val recorder = createRecorder()
             try {
                 recorder.apply {
@@ -250,31 +368,16 @@ class CallRecorderManager(private val context: Context) {
                     prepare()
                     start()
                 }
+                rawEngine = null
                 mediaRecorder = recorder
                 outputFile = file
                 attemptStartElapsedMs = SystemClock.elapsedRealtime()
                 currentCandidateIndex = index
                 activeAudioSourceName = sourceName
-
-                _state.value = ActiveRecordingState(
-                    isRecording = true,
-                    elapsedMs = (SystemClock.elapsedRealtime() - sessionStartElapsedMs).coerceAtLeast(0L),
-                    amplitudeNormalized = 0.05f,
-                    peakAmplitude = peakAmplitudeSeen,
-                    targetName = activeName,
-                    targetNumber = activeNumber,
-                    callType = activeCallType,
-                    audioSourceUsed = sourceName,
-                    audioHealth = if (isRetry) {
-                        RecordingAudioHealth.RETRYING_SOURCE
-                    } else {
-                        RecordingAudioHealth.INITIALIZING
-                    },
-                    speakerFallbackActive = speakerFallbackActive,
-                    errorMessage = null,
-                )
-                startTicker()
-                Log.i("CallRecorderManager", "Started recording silently with $sourceName (attempt ${index + 1}/${candidateQueue.size})")
+                activeDspBypassApplied = false
+                activeUsingRawEngine = false
+                activeUsingShizuku = false
+                publishRecordingStartedLocked(sourceName, isRetry)
                 return true
             } catch (e: Exception) {
                 Log.w("CallRecorderManager", "Failed with audio source $sourceName: ${e.message}")
@@ -286,11 +389,46 @@ class CallRecorderManager(private val context: Context) {
         return false
     }
 
-    private fun releaseActiveRecorderLocked(deleteFile: Boolean) {
+    private fun publishRecordingStartedLocked(sourceName: String, isRetry: Boolean) {
+        _state.value = ActiveRecordingState(
+            isRecording = true,
+            elapsedMs = (SystemClock.elapsedRealtime() - sessionStartElapsedMs).coerceAtLeast(0L),
+            amplitudeNormalized = 0.05f,
+            peakAmplitude = peakAmplitudeSeen,
+            targetName = activeName,
+            targetNumber = activeNumber,
+            callType = activeCallType,
+            audioSourceUsed = sourceName,
+            audioHealth = if (isRetry) {
+                RecordingAudioHealth.RETRYING_SOURCE
+            } else {
+                RecordingAudioHealth.INITIALIZING
+            },
+            speakerFallbackActive = speakerFallbackActive,
+            dspBypassApplied = activeDspBypassApplied,
+            gainBoostUsed = if (activeUsingShizuku) 1.0f else activeGainBoost,
+            usingRawEngine = activeUsingRawEngine,
+            usingShizuku = activeUsingShizuku,
+            errorMessage = null,
+        )
+        startTicker()
+    }
+
+    private fun releaseActiveCaptureLocked(deleteFile: Boolean) {
+        val engine = rawEngine
         val recorder = mediaRecorder
         val file = outputFile
+        val wasShizuku = activeUsingShizuku
+        rawEngine = null
         mediaRecorder = null
         outputFile = null
+        activeUsingShizuku = false
+        if (wasShizuku) {
+            runCatching { shizukuManager?.stopVoiceCallRecording() }
+        }
+        if (engine != null) {
+            runCatching { engine.stop() }
+        }
         if (recorder != null) {
             runCatching { recorder.stop() }
             runCatching { recorder.reset() }
@@ -301,30 +439,34 @@ class CallRecorderManager(private val context: Context) {
         }
     }
 
-    fun stopRecording(): CallRecordingEntity? {
-        synchronized(lock) {
-            tickerJob?.cancel()
-            tickerJob = null
+    private fun finishActiveSegmentLocked(): CallRecordingEntity? {
+        val engine = rawEngine
+        val recorder = mediaRecorder
+        val wasShizuku = activeUsingShizuku
+        val file = outputFile ?: return null
+        val elapsedMs = (SystemClock.elapsedRealtime() - attemptStartElapsedMs).coerceAtLeast(0L)
+        val number = activeNumber
+        val name = activeName
+        val callType = activeCallType
+        val sourceUsed = activeAudioSourceName
+        val peak = peakAmplitudeSeen
+        val dspBypass = activeDspBypassApplied
+        val gain = if (wasShizuku) 1.0f else activeGainBoost
+        val wasSilent = activePreferCallAudio && peak <= SILENCE_AMPLITUDE_THRESHOLD
 
-            val recorder = mediaRecorder ?: run {
-                _state.value = ActiveRecordingState()
-                speakerFallbackActive = false
-                return null
-            }
-            val file = outputFile
-            val elapsedMs = (SystemClock.elapsedRealtime() - attemptStartElapsedMs).coerceAtLeast(0L)
-            val number = activeNumber
-            val name = activeName
-            val callType = activeCallType
-            val sourceUsed = activeAudioSourceName
-            val peak = peakAmplitudeSeen
-            val wasSilent = activePreferCallAudio && peak <= SILENCE_AMPLITUDE_THRESHOLD
+        rawEngine = null
+        mediaRecorder = null
+        outputFile = null
+        activeUsingShizuku = false
 
-            mediaRecorder = null
-            outputFile = null
-            onAllSourcesSilentCallback = null
-
-            var stoppedCleanly = false
+        var stoppedCleanly = false
+        if (wasShizuku) {
+            stoppedCleanly = runCatching {
+                shizukuManager?.stopVoiceCallRecording() == true
+            }.getOrDefault(false)
+        } else if (engine != null) {
+            stoppedCleanly = runCatching { engine.stop() }.getOrDefault(false)
+        } else if (recorder != null) {
             try {
                 recorder.stop()
                 stoppedCleanly = true
@@ -334,35 +476,52 @@ class CallRecorderManager(private val context: Context) {
                 runCatching { recorder.reset() }
                 runCatching { recorder.release() }
             }
+        }
 
-            if (activePreferCallAudio) {
-                lastDiagnostic = RecordingDiagnosticResult(
-                    sourceUsed = sourceUsed,
-                    peakAmplitude = peak,
-                    wasSilent = wasSilent,
-                )
-            }
+        if (activePreferCallAudio) {
+            lastDiagnostic = RecordingDiagnosticResult(
+                sourceUsed = sourceUsed,
+                peakAmplitude = peak,
+                wasSilent = wasSilent,
+                dspBypassApplied = dspBypass,
+                gainUsed = gain,
+            )
+        }
 
-            speakerFallbackActive = false
-            _state.value = ActiveRecordingState()
+        if (!stoppedCleanly || !file.exists() || file.length() == 0L) {
+            if (file.exists()) runCatching { file.delete() }
+            return null
+        }
 
-            if (!stoppedCleanly || file == null || !file.exists() || file.length() == 0L) {
-                file?.takeIf { it.exists() }?.delete()
+        return CallRecordingEntity(
+            phoneNumber = number.ifBlank { "Voice Clip" },
+            normalizedNumber = PhoneUtils.normalizeNumber(number).ifEmpty { "voice_clip" },
+            contactName = name.ifBlank { "Voice Clip" },
+            filePath = file.absolutePath,
+            durationMs = elapsedMs.coerceAtLeast(500L),
+            fileSizeBytes = file.length(),
+            createdAt = System.currentTimeMillis(),
+            callType = callType,
+            audioSourceUsed = sourceUsed,
+            isFavorite = false,
+        )
+    }
+
+    fun stopRecording(): CallRecordingEntity? {
+        synchronized(lock) {
+            tickerJob?.cancel()
+            tickerJob = null
+
+            if (!activeUsingShizuku && rawEngine == null && mediaRecorder == null) {
+                _state.value = ActiveRecordingState()
+                speakerFallbackActive = false
                 return null
             }
-
-            return CallRecordingEntity(
-                phoneNumber = number.ifBlank { "Voice Clip" },
-                normalizedNumber = PhoneUtils.normalizeNumber(number).ifEmpty { "voice_clip" },
-                contactName = name.ifBlank { "Voice Clip" },
-                filePath = file.absolutePath,
-                durationMs = elapsedMs.coerceAtLeast(500L),
-                fileSizeBytes = file.length(),
-                createdAt = System.currentTimeMillis(),
-                callType = callType,
-                audioSourceUsed = sourceUsed,
-                isFavorite = false,
-            )
+            onAllSourcesSilentCallback = null
+            val entity = finishActiveSegmentLocked()
+            speakerFallbackActive = false
+            _state.value = ActiveRecordingState()
+            return entity
         }
     }
 
@@ -380,23 +539,25 @@ class CallRecorderManager(private val context: Context) {
             var audibleConfirmed = false
 
             while (true) {
-                val isRecording = synchronized(lock) { _state.value.isRecording && mediaRecorder != null }
-                if (!isRecording) break
+                val active = synchronized(lock) {
+                    _state.value.isRecording && (activeUsingShizuku || rawEngine != null || mediaRecorder != null)
+                }
+                if (!active) break
 
                 val (rawAmp, attemptElapsed, totalElapsed, clientSilenced) = synchronized(lock) {
-                    val raw = runCatching { mediaRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                    val raw = when {
+                        activeUsingShizuku -> shizukuManager?.pollPeakAmplitude() ?: 0
+                        rawEngine != null -> rawEngine?.currentPeakAmplitude ?: 0
+                        else -> runCatching { mediaRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                    }
                     val aElapsed = (SystemClock.elapsedRealtime() - attemptStartElapsedMs).coerceAtLeast(0L)
                     val tElapsed = (SystemClock.elapsedRealtime() - sessionStartElapsedMs).coerceAtLeast(0L)
-                    val silenced = isOurRecordingClientSilenced()
+                    val silenced = if (activeUsingShizuku) false else isOurRecordingClientSilenced()
                     Quadruple(raw, aElapsed, tElapsed, silenced)
                 }
 
-                if (rawAmp > attemptMaxAmp) {
-                    attemptMaxAmp = rawAmp
-                }
-                if (rawAmp > peakAmplitudeSeen) {
-                    peakAmplitudeSeen = rawAmp
-                }
+                if (rawAmp > attemptMaxAmp) attemptMaxAmp = rawAmp
+                if (rawAmp > peakAmplitudeSeen) peakAmplitudeSeen = rawAmp
 
                 if (rawAmp > SILENCE_AMPLITUDE_THRESHOLD) {
                     audibleConfirmed = true
@@ -405,22 +566,23 @@ class CallRecorderManager(private val context: Context) {
                     silencedStreakTicks++
                 }
 
+                val silenceWindow = if (activeUsingShizuku) SHIZUKU_SILENCE_CHECK_WINDOW_MS else SILENCE_CHECK_WINDOW_MS
+
                 val health = when {
                     audibleConfirmed -> RecordingAudioHealth.AUDIBLE
                     !activePreferCallAudio -> RecordingAudioHealth.AUDIBLE
-                    attemptElapsed >= SILENCE_CHECK_WINDOW_MS && !audibleConfirmed -> {
+                    attemptElapsed >= silenceWindow && !audibleConfirmed -> {
                         val hasNext = synchronized(lock) { currentCandidateIndex + 1 < candidateQueue.size }
                         if (hasNext) RecordingAudioHealth.RETRYING_SOURCE else RecordingAudioHealth.SILENT_WARNING
                     }
                     else -> _state.value.audioHealth
                 }
 
-                // Trigger automatic silent fallback if Android silenced this source or delivered pure zeros.
                 val shouldRetrySource = activePreferCallAudio &&
                     !audibleConfirmed &&
                     (
                         (silencedStreakTicks >= 3 && attemptElapsed >= 600L) ||
-                            attemptElapsed >= SILENCE_CHECK_WINDOW_MS
+                            attemptElapsed >= silenceWindow
                         )
 
                 if (shouldRetrySource) {
@@ -434,13 +596,12 @@ class CallRecorderManager(private val context: Context) {
                                 "CallRecorderManager",
                                 "Source $activeAudioSourceName appears silent (peak=$attemptMaxAmp, silenced=$clientSilenced); switching to ${candidateQueue[nextIdx].second}",
                             )
-                            releaseActiveRecorderLocked(deleteFile = true)
+                            releaseActiveCaptureLocked(deleteFile = true)
                             restarted = startWithCandidateLocked(fromIndex = nextIdx, isRetry = true)
                         } else {
-                            // Exhausted all sources for this route; alert UI / auto-speaker fallback.
                             _state.value = _state.value.copy(
                                 elapsedMs = totalElapsed,
-                                amplitudeNormalized = (rawAmp / 24000f).coerceIn(0.03f, 1f),
+                                amplitudeNormalized = (rawAmp / 22000f).coerceIn(0.03f, 1f),
                                 peakAmplitude = peakAmplitudeSeen,
                                 audioHealth = RecordingAudioHealth.SILENT_WARNING,
                             )
@@ -451,13 +612,8 @@ class CallRecorderManager(private val context: Context) {
                         }
                     }
 
-                    if (restarted) {
-                        // New ticker coroutine was started by startWithCandidateLocked.
-                        return@launch
-                    }
-                    triggerSpeakerCallback?.let { cb ->
-                        scope.launch { cb() }
-                    }
+                    if (restarted) return@launch
+                    triggerSpeakerCallback?.let { cb -> scope.launch { cb() } }
                     delay(TICK_INTERVAL_MS)
                     continue
                 }
@@ -466,7 +622,7 @@ class CallRecorderManager(private val context: Context) {
                     if (_state.value.isRecording) {
                         _state.value = _state.value.copy(
                             elapsedMs = totalElapsed,
-                            amplitudeNormalized = (rawAmp / 24000f).coerceIn(0.05f, 1f),
+                            amplitudeNormalized = (rawAmp / 22000f).coerceIn(0.05f, 1f),
                             peakAmplitude = peakAmplitudeSeen,
                             audioHealth = health,
                         )
@@ -482,7 +638,6 @@ class CallRecorderManager(private val context: Context) {
         return runCatching {
             val configs = audioManager?.activeRecordingConfigurations.orEmpty()
             if (configs.isEmpty()) return@runCatching false
-            // If every active config is silenced on this device, our capture is muted by OS policy.
             configs.all { it.isClientSilenced }
         }.getOrDefault(false)
     }
@@ -501,6 +656,20 @@ class CallRecorderManager(private val context: Context) {
     companion object {
         private const val TICK_INTERVAL_MS = 120L
         private const val SILENCE_CHECK_WINDOW_MS = 1900L
+        private const val SHIZUKU_SILENCE_CHECK_WINDOW_MS = 3200L
         const val SILENCE_AMPLITUDE_THRESHOLD = 45
+
+        fun shortSourceName(source: String): String {
+            val upper = source.uppercase(Locale.US)
+            return when {
+                upper.startsWith("SHIZUKU") -> "SHIZUKU"
+                upper == "UNPROCESSED" -> "UNPROC"
+                upper == "VOICE_RECOGNITION" -> "VOICE_REC"
+                upper == "VOICE_COMMUNICATION" -> "COMM"
+                upper == "CAMCORDER" -> "CAMCORDER"
+                upper == "MIC" -> "MIC"
+                else -> source.ifBlank { "MIC" }
+            }
+        }
     }
 }

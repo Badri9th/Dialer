@@ -479,6 +479,9 @@ object CallStateManager {
                 quality = settings.audioQuality,
                 strategy = settings.recordingSourceStrategy,
                 speakerFallback = settings.speakerFallbackMode,
+                bypassAudioEffects = settings.bypassAudioEffects,
+                gainBoost = settings.recordingGainBoost,
+                useShizuku = settings.useShizukuRecording,
             )
         }
     }
@@ -498,25 +501,65 @@ object CallStateManager {
                 quality = settings.audioQuality,
                 strategy = settings.recordingSourceStrategy,
                 speakerFallback = settings.speakerFallbackMode,
+                bypassAudioEffects = settings.bypassAudioEffects,
+                gainBoost = settings.recordingGainBoost,
+                useShizuku = settings.useShizukuRecording,
             )
         }
     }
 
-    private fun startCallRecordingInternal(
+    /**
+     * Live A/B test action: cleanly saves the current segment labeled with its audio source
+     * and immediately starts recording the next source on the active call without beeping.
+     */
+    fun cycleRecordingSource() {
+        if (_callState.value.isPreview) return
+        val app = SwiftDialApplication.instance
+        if (!app.recorderManager.state.value.isRecording) return
+        val saved = app.recorderManager.cycleToNextSource()
+        val diagnostic = app.recorderManager.consumeLastDiagnostic()
+        if (diagnostic != null) {
+            scope.launch {
+                app.preferences.saveLastRecordingDiagnostic(
+                    source = diagnostic.sourceUsed,
+                    peakAmplitude = diagnostic.peakAmplitude,
+                    wasSilent = diagnostic.wasSilent,
+                    dspBypassApplied = diagnostic.dspBypassApplied,
+                    gainUsed = diagnostic.gainUsed,
+                )
+            }
+        }
+        if (saved != null) {
+            scope.launch { app.repository.saveRecording(saved) }
+        }
+        refreshHeadsUpNotification()
+    }
+
+    private suspend fun startCallRecordingInternal(
         snapshot: ActiveCallUiState,
         quality: AudioQuality,
         strategy: com.example.data.local.RecordingSourceStrategy,
         speakerFallback: SpeakerFallbackMode,
+        bypassAudioEffects: Boolean,
+        gainBoost: Float,
+        useShizuku: Boolean,
     ) {
         val app = SwiftDialApplication.instance
         val isRealCall = !snapshot.isPreview
+        val shizukuReady = isRealCall && useShizuku && app.shizukuManager.isReady()
 
         if (isRealCall) {
-            // 1. Guarantee FOREGROUND_SERVICE_TYPE_MICROPHONE is active BEFORE MediaRecorder starts.
+            // 1. Guarantee FOREGROUND_SERVICE_TYPE_MICROPHONE is active BEFORE recording starts.
             (inCallService as? SwiftInCallService)?.promoteForegroundWithMicrophone(true)
 
-            // 2. If user chose ALWAYS speakerphone for recording, save prior route & switch first.
-            if (speakerFallback == SpeakerFallbackMode.ALWAYS &&
+            // Pre-bind Shizuku UserService before starting so VOICE_CALL starts immediately.
+            if (shizukuReady) {
+                app.shizukuManager.ensureBound(timeoutMs = 2500L)
+            }
+
+            // 2. If user chose ALWAYS speakerphone (and Shizuku isn't active), switch route first.
+            if (!shizukuReady &&
+                speakerFallback == SpeakerFallbackMode.ALWAYS &&
                 _callState.value.audioRoute != CallAudioState.ROUTE_SPEAKER
             ) {
                 priorAudioRouteBeforeFallback = _callState.value.audioRoute
@@ -531,6 +574,9 @@ object CallStateManager {
             quality = quality,
             preferCallAudio = isRealCall,
             sourceStrategy = strategy,
+            bypassAudioEffects = bypassAudioEffects,
+            gainBoost = gainBoost,
+            useShizuku = useShizuku,
             onAllSourcesSilent = if (isRealCall && speakerFallback == SpeakerFallbackMode.IF_SILENT) {
                 { enableSpeakerForRecording() }
             } else {
@@ -589,6 +635,8 @@ object CallStateManager {
                     source = diagnostic.sourceUsed,
                     peakAmplitude = diagnostic.peakAmplitude,
                     wasSilent = diagnostic.wasSilent,
+                    dspBypassApplied = diagnostic.dspBypassApplied,
+                    gainUsed = diagnostic.gainUsed,
                 )
             }
         }

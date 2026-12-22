@@ -444,7 +444,10 @@ fun RecordingCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         Spacer(Modifier.width(6.dp))
-                        CallTypeBadge(callType = recording.callType)
+                        CallTypeBadge(
+                            callType = recording.callType,
+                            audioSourceUsed = recording.audioSourceUsed,
+                        )
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -589,11 +592,19 @@ fun RecordingCard(
 }
 
 @Composable
-private fun CallTypeBadge(callType: String) {
+private fun CallTypeBadge(
+    callType: String,
+    audioSourceUsed: String = "",
+) {
     val label = when (callType) {
         "INCOMING" -> "IN"
         "OUTGOING" -> "OUT"
         else -> "CLIP"
+    }
+    val shortSource = if (audioSourceUsed.isNotBlank() && callType != "VOICE_CLIP") {
+        com.example.audio.CallRecorderManager.shortSourceName(audioSourceUsed)
+    } else {
+        ""
     }
     val bg = when (callType) {
         "INCOMING" -> MaterialTheme.colorScheme.primaryContainer
@@ -605,16 +616,31 @@ private fun CallTypeBadge(callType: String) {
         "OUTGOING" -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onTertiaryContainer
     }
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = bg,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = fg,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-        )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = bg,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = fg,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+        }
+        if (shortSource.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ) {
+                Text(
+                    text = shortSource,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
+        }
     }
 }
 

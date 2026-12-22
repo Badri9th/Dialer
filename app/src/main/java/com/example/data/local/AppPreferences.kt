@@ -32,15 +32,32 @@ enum class PrefixMode(val label: String) {
 
 enum class RecordingSourceStrategy(val label: String) {
     AUTO("Auto"),
+    UNPROCESSED("Unproc"),
     VOICE_RECOGNITION("Voice Rec"),
+    CAMCORDER("Camcorder"),
     MIC("Mic"),
-    VOICE_COMMUNICATION("Voice Comm"),
+    VOICE_COMMUNICATION("Comm"),
 }
 
 enum class SpeakerFallbackMode(val label: String) {
     OFF("Off"),
     IF_SILENT("If silent"),
     ALWAYS("Always"),
+}
+
+enum class CallThemePreset(val label: String) {
+    MIDNIGHT("Midnight"),
+    AURORA("Aurora"),
+    SUNSET("Sunset"),
+    OCEAN("Ocean"),
+    AMETHYST("Amethyst"),
+    CRIMSON("Ember"),
+    CUSTOM_PHOTO("Photo"),
+}
+
+enum class IncomingAnswerStyle(val label: String) {
+    TAP_BUTTONS("Tap buttons"),
+    SLIDE_TO_ANSWER("Slide to answer"),
 }
 
 data class DialerSettings(
@@ -67,6 +84,16 @@ data class DialerSettings(
     val lastRecPeak: Int = 0,
     val lastRecTimestamp: Long = 0L,
     val lastRecWasSilent: Boolean = false,
+    val bypassAudioEffects: Boolean = true,
+    val recordingGainBoost: Float = 2.0f,
+    val lastRecDspBypass: Boolean = false,
+    val lastRecGain: Float = 1.0f,
+    val useShizukuRecording: Boolean = true,
+    val callThemePreset: CallThemePreset = CallThemePreset.MIDNIGHT,
+    val callWallpaperPath: String = "",
+    val callWallpaperBlur: Float = 14f,
+    val callWallpaperDim: Float = 0.42f,
+    val incomingAnswerStyle: IncomingAnswerStyle = IncomingAnswerStyle.TAP_BUTTONS,
 ) {
     companion object {
         const val PREF_SIM_ASK = "ASK"
@@ -98,6 +125,16 @@ class AppPreferences(private val context: Context) {
         val LAST_REC_PEAK = intPreferencesKey("last_rec_peak")
         val LAST_REC_TIMESTAMP = androidx.datastore.preferences.core.longPreferencesKey("last_rec_timestamp")
         val LAST_REC_WAS_SILENT = booleanPreferencesKey("last_rec_was_silent")
+        val BYPASS_AUDIO_EFFECTS = booleanPreferencesKey("bypass_audio_effects")
+        val RECORDING_GAIN_BOOST = androidx.datastore.preferences.core.floatPreferencesKey("recording_gain_boost")
+        val LAST_REC_DSP_BYPASS = booleanPreferencesKey("last_rec_dsp_bypass")
+        val LAST_REC_GAIN = androidx.datastore.preferences.core.floatPreferencesKey("last_rec_gain")
+        val USE_SHIZUKU_RECORDING = booleanPreferencesKey("use_shizuku_recording")
+        val CALL_THEME_PRESET = stringPreferencesKey("call_theme_preset")
+        val CALL_WALLPAPER_PATH = stringPreferencesKey("call_wallpaper_path")
+        val CALL_WALLPAPER_BLUR = androidx.datastore.preferences.core.floatPreferencesKey("call_wallpaper_blur")
+        val CALL_WALLPAPER_DIM = androidx.datastore.preferences.core.floatPreferencesKey("call_wallpaper_dim")
+        val INCOMING_ANSWER_STYLE = stringPreferencesKey("incoming_answer_style")
     }
 
     val settingsFlow: Flow<DialerSettings> = context.dataStore.data.map { prefs ->
@@ -132,6 +169,20 @@ class AppPreferences(private val context: Context) {
             lastRecPeak = prefs[Keys.LAST_REC_PEAK] ?: 0,
             lastRecTimestamp = prefs[Keys.LAST_REC_TIMESTAMP] ?: 0L,
             lastRecWasSilent = prefs[Keys.LAST_REC_WAS_SILENT] ?: false,
+            bypassAudioEffects = prefs[Keys.BYPASS_AUDIO_EFFECTS] ?: true,
+            recordingGainBoost = (prefs[Keys.RECORDING_GAIN_BOOST] ?: 2.0f).coerceIn(1.0f, 4.0f),
+            lastRecDspBypass = prefs[Keys.LAST_REC_DSP_BYPASS] ?: false,
+            lastRecGain = (prefs[Keys.LAST_REC_GAIN] ?: 1.0f).coerceIn(1.0f, 4.0f),
+            useShizukuRecording = prefs[Keys.USE_SHIZUKU_RECORDING] ?: true,
+            callThemePreset = prefs[Keys.CALL_THEME_PRESET]
+                ?.let { runCatching { CallThemePreset.valueOf(it) }.getOrNull() }
+                ?: CallThemePreset.MIDNIGHT,
+            callWallpaperPath = prefs[Keys.CALL_WALLPAPER_PATH] ?: "",
+            callWallpaperBlur = (prefs[Keys.CALL_WALLPAPER_BLUR] ?: 14f).coerceIn(0f, 28f),
+            callWallpaperDim = (prefs[Keys.CALL_WALLPAPER_DIM] ?: 0.42f).coerceIn(0.15f, 0.75f),
+            incomingAnswerStyle = prefs[Keys.INCOMING_ANSWER_STYLE]
+                ?.let { runCatching { IncomingAnswerStyle.valueOf(it) }.getOrNull() }
+                ?: IncomingAnswerStyle.TAP_BUTTONS,
         )
     }
 
@@ -216,17 +267,58 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.SPEAKER_FALLBACK_MODE] = mode.name }
     }
 
+    suspend fun setBypassAudioEffects(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BYPASS_AUDIO_EFFECTS] = enabled }
+    }
+
+    suspend fun setRecordingGainBoost(gain: Float) {
+        context.dataStore.edit { it[Keys.RECORDING_GAIN_BOOST] = gain.coerceIn(1.0f, 4.0f) }
+    }
+
+    suspend fun setUseShizukuRecording(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_SHIZUKU_RECORDING] = enabled }
+    }
+
     suspend fun saveLastRecordingDiagnostic(
         source: String,
         peakAmplitude: Int,
         wasSilent: Boolean,
+        dspBypassApplied: Boolean = false,
+        gainUsed: Float = 1.0f,
         timestamp: Long = System.currentTimeMillis(),
     ) {
         context.dataStore.edit {
             it[Keys.LAST_REC_SOURCE] = source
             it[Keys.LAST_REC_PEAK] = peakAmplitude
             it[Keys.LAST_REC_WAS_SILENT] = wasSilent
+            it[Keys.LAST_REC_DSP_BYPASS] = dspBypassApplied
+            it[Keys.LAST_REC_GAIN] = gainUsed
             it[Keys.LAST_REC_TIMESTAMP] = timestamp
         }
+    }
+
+    suspend fun setCallThemePreset(preset: CallThemePreset) {
+        context.dataStore.edit { it[Keys.CALL_THEME_PRESET] = preset.name }
+    }
+
+    suspend fun setCallWallpaperPath(path: String) {
+        context.dataStore.edit {
+            it[Keys.CALL_WALLPAPER_PATH] = path
+            if (path.isNotBlank()) {
+                it[Keys.CALL_THEME_PRESET] = CallThemePreset.CUSTOM_PHOTO.name
+            }
+        }
+    }
+
+    suspend fun setCallWallpaperBlur(blurDp: Float) {
+        context.dataStore.edit { it[Keys.CALL_WALLPAPER_BLUR] = blurDp.coerceIn(0f, 28f) }
+    }
+
+    suspend fun setCallWallpaperDim(dimAlpha: Float) {
+        context.dataStore.edit { it[Keys.CALL_WALLPAPER_DIM] = dimAlpha.coerceIn(0.15f, 0.75f) }
+    }
+
+    suspend fun setIncomingAnswerStyle(style: IncomingAnswerStyle) {
+        context.dataStore.edit { it[Keys.INCOMING_ANSWER_STYLE] = style.name }
     }
 }

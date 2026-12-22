@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapCalls
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.ActiveRecordingState
+import com.example.audio.CallRecorderManager
 import com.example.audio.RecordingAudioHealth
 import com.example.data.model.QuickSmsReplies
 import com.example.telecom.ActiveCallPhase
@@ -175,9 +177,9 @@ fun ActiveCallScreen(
 
                 AnimatedVisibility(visible = recordingState.isRecording) {
                     val recSuffix = when {
-                        recordingState.audioHealth == RecordingAudioHealth.RETRYING_SOURCE -> "Adjusting…"
+                        recordingState.audioHealth == RecordingAudioHealth.RETRYING_SOURCE -> "Switching…"
                         recordingState.speakerFallbackActive -> "Speaker"
-                        else -> "Silent"
+                        else -> "No beep"
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -199,6 +201,8 @@ fun ActiveCallScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFFC2CC),
                             )
+                            Spacer(Modifier.width(7.dp))
+                            LiveMiniLevelBars(amplitude = recordingState.amplitudeNormalized)
                         }
                     }
                 }
@@ -222,6 +226,60 @@ fun ActiveCallScreen(
                     }
                 } else {
                     Spacer(modifier = Modifier.size(48.dp))
+                }
+            }
+
+            // Live A/B audio source switcher chip (only shown during real call recordings)
+            AnimatedVisibility(visible = recordingState.isRecording && !callState.isPreview) {
+                val sourceLabel = if (recordingState.usingShizuku) {
+                    "SHIZUKU · VOICE_CALL"
+                } else {
+                    CallRecorderManager.shortSourceName(recordingState.audioSourceUsed)
+                }
+                val dspLabel = if (!recordingState.usingShizuku && recordingState.dspBypassApplied) " · AEC Off" else ""
+                val gainLabel = if (!recordingState.usingShizuku && recordingState.gainBoostUsed > 1.05f) {
+                    " · ${recordingState.gainBoostUsed.toInt()}x"
+                } else {
+                    ""
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .minimumInteractiveComponentSize()
+                        .border(
+                            width = 0.8.dp,
+                            color = Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .clip(RoundedCornerShape(50))
+                        .clickable { CallStateManager.cycleRecordingSource() }
+                        .testTag("active_call_switch_source_chip"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "$sourceLabel$dspLabel$gainLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.84f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Filled.SwapHoriz,
+                            contentDescription = "Switch recording audio source",
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "Switch",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFF93C5FD),
+                        )
+                    }
                 }
             }
 
@@ -999,6 +1057,28 @@ private fun InCallDtmfPad(
                 style = MaterialTheme.typography.labelLarge,
                 color = Color.White,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveMiniLevelBars(amplitude: Float) {
+    val level = amplitude.coerceIn(0.08f, 1f)
+    val multipliers = listOf(0.55f, 1.0f, 0.72f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.height(12.dp),
+    ) {
+        multipliers.forEach { mult ->
+            val h = (3f + 9f * (level * mult).coerceIn(0f, 1f)).dp
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xFFFFC2CC)),
             )
         }
     }

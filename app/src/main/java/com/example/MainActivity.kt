@@ -190,6 +190,8 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
     val recordedNumbersSet by viewModel.recordedNumbersSet.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val accessibilityHelperEnabled by viewModel.accessibilityHelperEnabled.collectAsStateWithLifecycle()
+    val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
+    val shizukuLastError by viewModel.shizukuLastError.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
     val activeRecordingState by viewModel.activeRecordingState.collectAsStateWithLifecycle()
@@ -601,6 +603,14 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                 },
                 onRecordingSourceStrategyChange = viewModel::setRecordingSourceStrategy,
                 onSpeakerFallbackModeChange = viewModel::setSpeakerFallbackMode,
+                onBypassAudioEffectsChange = viewModel::setBypassAudioEffects,
+                onRecordingGainBoostChange = viewModel::setRecordingGainBoost,
+                shizukuStatus = shizukuStatus,
+                shizukuLastError = shizukuLastError,
+                onUseShizukuRecordingChange = viewModel::setUseShizukuRecording,
+                onRequestShizukuPermission = viewModel::requestShizukuPermission,
+                onOpenShizukuApp = viewModel::openShizukuAppOrDownload,
+                onRetryShizuku = viewModel::resetShizukuBlockedState,
                 onDynamicColorChange = viewModel::setDynamicColor,
                 onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdatesOnLaunch,
                 onCheckForUpdates = { viewModel.checkForUpdates(silentOnError = false) },

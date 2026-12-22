@@ -37,6 +37,7 @@ import com.example.data.model.DialerContact
 import com.example.data.model.PermissionsStatus
 import com.example.data.model.RecordingUiItem
 import com.example.data.model.SimAccountInfo
+import com.example.shizuku.ShizukuStatus
 import com.example.telecom.ActiveCallUiState
 import com.example.telecom.CallStateManager
 import com.example.update.RemoteAppVersion
@@ -152,6 +153,8 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     val activeRecordingState: StateFlow<ActiveRecordingState> = recorderManager.state
     val playbackState: StateFlow<PlaybackState> = audioPlayerManager.state
     val updateState: StateFlow<UpdateCheckState> = appUpdateManager.state
+    val shizukuStatus: StateFlow<ShizukuStatus> = app.shizukuManager.status
+    val shizukuLastError: StateFlow<String?> = app.shizukuManager.lastError
 
     val t9Matches: StateFlow<List<DialerContact>> = combine(_contacts, _dialQuery) { list, query ->
         if (query.isBlank()) emptyList() else T9SearchEngine.match(list, query, limit = 6)
@@ -323,6 +326,7 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
         val status = computePermissionsStatus()
         _permissions.value = status
         _accessibilityHelperEnabled.value = CallAudioHelperService.isEnabled(app)
+        app.shizukuManager.refreshStatus()
         _simAccounts.value = if (status.hasReadPhoneState) repository.listSimAccounts() else emptyList()
         if (status.hasReadContacts || status.hasReadCallLog) {
             registerObserversIfNeeded()
@@ -758,6 +762,35 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setSpeakerFallbackMode(mode: SpeakerFallbackMode) {
         viewModelScope.launch { preferences.setSpeakerFallbackMode(mode) }
+    }
+
+    fun setBypassAudioEffects(enabled: Boolean) {
+        viewModelScope.launch { preferences.setBypassAudioEffects(enabled) }
+    }
+
+    fun setRecordingGainBoost(gain: Float) {
+        viewModelScope.launch { preferences.setRecordingGainBoost(gain) }
+    }
+
+    fun setUseShizukuRecording(enabled: Boolean) {
+        viewModelScope.launch { preferences.setUseShizukuRecording(enabled) }
+    }
+
+    fun requestShizukuPermission() {
+        app.shizukuManager.requestPermission()
+    }
+
+    fun openShizukuAppOrDownload() {
+        runCatching {
+            app.startActivity(app.shizukuManager.buildOpenOrDownloadIntent())
+        }.onFailure {
+            _statusMessage.value = "Could not open Shizuku link."
+        }
+    }
+
+    fun resetShizukuBlockedState() {
+        app.shizukuManager.resetBlockedState()
+        _statusMessage.value = "Shizuku will be retried on the next call."
     }
 
     fun buildAccessibilitySettingsIntent(): Intent {

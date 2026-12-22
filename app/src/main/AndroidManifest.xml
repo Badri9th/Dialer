@@ -34,6 +34,11 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
+    <!-- Package visibility to detect and launch optional Shizuku helper on Android 11+ -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
     <application
         android:name=".SwiftDialApplication"
         android:allowBackup="true"

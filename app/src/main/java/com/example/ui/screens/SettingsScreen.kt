@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -108,6 +109,7 @@ import com.example.data.local.ThemeMode
 import com.example.data.model.CountryDialCodes
 import com.example.data.model.PermissionsStatus
 import com.example.data.model.SimAccountInfo
+import com.example.shizuku.ShizukuStatus
 import com.example.ui.components.PulsingRecordDot
 import com.example.ui.theme.CallAcceptEmerald
 import com.example.ui.theme.CallEndCrimson
@@ -150,6 +152,14 @@ fun SettingsScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onRecordingSourceStrategyChange: (RecordingSourceStrategy) -> Unit,
     onSpeakerFallbackModeChange: (SpeakerFallbackMode) -> Unit,
+    onBypassAudioEffectsChange: (Boolean) -> Unit,
+    onRecordingGainBoostChange: (Float) -> Unit,
+    shizukuStatus: ShizukuStatus,
+    shizukuLastError: String?,
+    onUseShizukuRecordingChange: (Boolean) -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onRetryShizuku: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
@@ -733,6 +743,121 @@ fun SettingsScreen(
 
                             InsetDivider()
 
+                            val shizukuTint = when (shizukuStatus) {
+                                ShizukuStatus.READY -> CallAcceptEmerald
+                                ShizukuStatus.PERMISSION_REQUIRED -> CallMissedAmber
+                                ShizukuStatus.BLOCKED_BY_OS -> CallEndCrimson
+                                ShizukuStatus.NOT_RUNNING, ShizukuStatus.NOT_INSTALLED -> MaterialTheme.colorScheme.secondary
+                            }
+                            SettingsSwitchRow(
+                                icon = Icons.Filled.AutoAwesome,
+                                iconTint = shizukuTint,
+                                title = "Shizuku Two-Way (No Root)",
+                                subtitle = "Records both sides via VOICE_CALL, including earbuds, when supported by firmware",
+                                checked = settings.useShizukuRecording,
+                                onCheckedChange = onUseShizukuRecordingChange,
+                                activeTrackColor = CallAcceptEmerald,
+                                testTag = "settings_shizuku_switch",
+                            )
+
+                            AnimatedVisibility(visible = settings.useShizukuRecording) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                StatusPill(
+                                                    text = shizukuStatus.label,
+                                                    tint = shizukuTint,
+                                                )
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = when (shizukuStatus) {
+                                                    ShizukuStatus.READY ->
+                                                        "Ready (UID 2000). Falls back automatically if OS blocks a call."
+                                                    ShizukuStatus.PERMISSION_REQUIRED ->
+                                                        "Shizuku is running. Tap Grant to allow SwiftDial."
+                                                    ShizukuStatus.NOT_RUNNING ->
+                                                        "Start Shizuku once via Wireless Debugging; stays active on mobile data until reboot."
+                                                    ShizukuStatus.NOT_INSTALLED ->
+                                                        "Install Shizuku to try rootless internal VOICE_CALL recording."
+                                                    ShizukuStatus.BLOCKED_BY_OS ->
+                                                        shizukuLastError?.takeIf { it.isNotBlank() }
+                                                            ?: "Your firmware blocked UID 2000 call audio. Using speaker fallback instead."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        when (shizukuStatus) {
+                                            ShizukuStatus.NOT_INSTALLED -> {
+                                                OutlinedButton(
+                                                    onClick = onOpenShizukuApp,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("settings_shizuku_get_button"),
+                                                ) {
+                                                    Text("Get", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                            ShizukuStatus.NOT_RUNNING -> {
+                                                OutlinedButton(
+                                                    onClick = onOpenShizukuApp,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("settings_shizuku_open_button"),
+                                                ) {
+                                                    Text("Open", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                            ShizukuStatus.PERMISSION_REQUIRED -> {
+                                                Button(
+                                                    onClick = onRequestShizukuPermission,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("settings_shizuku_grant_button"),
+                                                ) {
+                                                    Text("Grant", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                            ShizukuStatus.BLOCKED_BY_OS -> {
+                                                OutlinedButton(
+                                                    onClick = onRetryShizuku,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("settings_shizuku_retry_button"),
+                                                ) {
+                                                    Text("Retry", style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                            ShizukuStatus.READY -> {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = "Shizuku ready",
+                                                    tint = CallAcceptEmerald,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            InsetDivider()
+
                             SettingsActionRow(
                                 icon = Icons.Filled.AccessibilityNew,
                                 iconTint = if (accessibilityHelperEnabled) CallAcceptEmerald else CallMissedAmber,
@@ -761,6 +886,59 @@ fun SettingsScreen(
 
                             InsetDivider()
 
+                            SettingsSwitchRow(
+                                icon = Icons.Filled.Tune,
+                                iconTint = CallAcceptEmerald,
+                                title = "Bypass echo cancellation",
+                                subtitle = "Turns off AEC/NS/AGC so ColorOS stops erasing remote speaker audio",
+                                checked = settings.bypassAudioEffects,
+                                onCheckedChange = onBypassAudioEffectsChange,
+                                activeTrackColor = CallAcceptEmerald,
+                                testTag = "settings_bypass_dsp_switch",
+                            )
+
+                            InsetDivider()
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconBadge(
+                                        icon = Icons.Filled.GraphicEq,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = "Remote Voice Boost",
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                        )
+                                        Text(
+                                            text = "Soft-limited mic boost lifts quiet speakerphone voices",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                SegmentedPillSelector(
+                                    options = listOf(
+                                        1.0f to "1x",
+                                        2.0f to "2x",
+                                        3.0f to "3x",
+                                        4.0f to "4x",
+                                    ),
+                                    selected = listOf(1.0f, 2.0f, 3.0f, 4.0f).minByOrNull {
+                                        kotlin.math.abs(it - settings.recordingGainBoost)
+                                    } ?: 2.0f,
+                                    onSelect = onRecordingGainBoostChange,
+                                )
+                            }
+
+                            InsetDivider()
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -779,7 +957,7 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                         )
                                         Text(
-                                            text = "Auto tries compatible sources and skips silent ones",
+                                            text = "You can also switch sources live during a test call",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -788,7 +966,15 @@ fun SettingsScreen(
                                 SegmentedPillSelector(
                                     options = listOf(
                                         RecordingSourceStrategy.AUTO to "Auto",
+                                        RecordingSourceStrategy.UNPROCESSED to "Unproc",
                                         RecordingSourceStrategy.VOICE_RECOGNITION to "Voice Rec",
+                                    ),
+                                    selected = settings.recordingSourceStrategy,
+                                    onSelect = onRecordingSourceStrategyChange,
+                                )
+                                SegmentedPillSelector(
+                                    options = listOf(
+                                        RecordingSourceStrategy.CAMCORDER to "Camcorder",
                                         RecordingSourceStrategy.MIC to "Mic",
                                         RecordingSourceStrategy.VOICE_COMMUNICATION to "Comm",
                                     ),
@@ -836,14 +1022,16 @@ fun SettingsScreen(
 
                             if (settings.lastRecTimestamp > 0L && settings.lastRecSource.isNotBlank()) {
                                 InsetDivider()
+                                val dspText = if (settings.lastRecDspBypass) "AEC Off" else "AEC On/NA"
+                                val gainText = "${settings.lastRecGain.toInt()}x"
                                 SettingsActionRow(
                                     icon = if (settings.lastRecWasSilent) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
                                     iconTint = if (settings.lastRecWasSilent) CallMissedAmber else CallAcceptEmerald,
                                     title = "Last Recording Check",
                                     subtitle = if (settings.lastRecWasSilent) {
-                                        "${settings.lastRecSource} · Silent (try Helper or Speaker)"
+                                        "${settings.lastRecSource} · $dspText · $gainText · Silent"
                                     } else {
-                                        "${settings.lastRecSource} · Audio captured (peak ${settings.lastRecPeak})"
+                                        "${settings.lastRecSource} · $dspText · $gainText · Peak ${settings.lastRecPeak}"
                                     },
                                     trailing = {
                                         StatusPill(
@@ -887,9 +1075,9 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Note: Two-way call audio capture depends on Android version, hardware, and region. Always comply with local call-recording consent laws.",
+                            text = "Note: On Android 12/13 (ColorOS / OxygenOS / Realme UI), Shizuku attempts internal VOICE_CALL capture (works on mobile data until reboot once started). If your firmware blocks UID 2000 capture, SwiftDial falls back automatically to speakerphone recording. Always follow local consent laws.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                             modifier = Modifier.padding(horizontal = 8.dp),
                         )
                     }

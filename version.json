@@ -1,9 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
-  "apkUrl": "https://github.com/Badri9th/Dialer/releases/download/v1.4/SwiftDial-v1.4.apk",
-  "sha256": "81657578fafe34e73889d4f50ab95ef6834a4f52d6f5f3c9d7ed9982da5c9269",
-  "releaseNotes": "feat(contacts): add contact account filtering and management support",
-  "publishedAt": "2026-12-22T02:03:20Z",
+  "versionCode": 6,
+  "versionName": "1.5",
+  "apkUrl": "https://github.com/Badri9th/Dialer/releases/download/v1.5/SwiftDial-v1.5.apk",
+  "sha256": "ebd2db0153e4d5ab175d53e2a238194cca66655d18fcc14841ec6d1f1121d9ae",
+  "releaseNotes": "feat(telecom): enhance call stability and bump version to 1.5",
+  "publishedAt": "2026-12-22T03:06:23Z",
   "mandatory": false
 }

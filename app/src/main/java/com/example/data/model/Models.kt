@@ -3,6 +3,43 @@ package com.example.data.model
 import androidx.compose.runtime.Immutable
 
 @Immutable
+data class ContactAccount(
+    val key: String,
+    val label: String,
+    val accountType: String,
+    val contactCount: Int,
+) {
+    val isAll: Boolean get() = key == ALL_KEY
+    val isGoogle: Boolean get() = accountType.equals("com.google", ignoreCase = true)
+
+    companion object {
+        const val ALL_KEY = "ALL"
+
+        fun makeKey(accountType: String, accountName: String): String =
+            "${accountType.trim()}|${accountName.trim()}"
+
+        fun friendlyLabel(accountType: String, accountName: String): String {
+            val typeLower = accountType.lowercase()
+            val name = accountName.trim()
+            return when {
+                typeLower == "com.google" && name.isNotBlank() -> name
+                name.isBlank() ||
+                    typeLower.contains("local") ||
+                    typeLower.contains("phone") ||
+                    typeLower.contains("device") ||
+                    typeLower == "vnd.sec.contact.phone" -> "Phone"
+                typeLower.contains("sim") || typeLower.contains("icc") || typeLower.contains("usim") ->
+                    if (name.contains("sim", ignoreCase = true)) name else "SIM · $name"
+                typeLower.contains("whatsapp") -> "WhatsApp"
+                typeLower.contains("telegram") -> "Telegram"
+                name.isNotBlank() -> name
+                else -> accountType.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            }
+        }
+    }
+}
+
+@Immutable
 data class DialerContact(
     val id: Long,
     val displayName: String,
@@ -12,6 +49,7 @@ data class DialerContact(
     val isStarred: Boolean,
     val t9NameIndex: String,
     val photoUri: String? = null,
+    val accountKeys: Set<String> = emptySet(),
 )
 
 enum class CallDirection {

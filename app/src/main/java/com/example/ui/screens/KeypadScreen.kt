@@ -105,6 +105,7 @@ fun KeypadScreen(
     simAccounts: List<SimAccountInfo>,
     preferredSimId: String,
     activeAutoPrefix: String?,
+    activeContactAccountLabel: String? = null,
     dtmfEnabled: Boolean,
     hapticEnabled: Boolean,
     onDigitPress: (String) -> Unit,
@@ -167,10 +168,32 @@ fun KeypadScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (!activeContactAccountLabel.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Account: $activeContactAccountLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
             } else {
+                if (!activeContactAccountLabel.isNullOrBlank()) {
+                    item(key = "t9_account_hint") {
+                        Text(
+                            text = "Searching in $activeContactAccountLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 items(t9Matches, key = { it.normalizedNumber }) { contact ->
                     val autoRec = contact.normalizedNumber in autoRecordNumbers
                     Surface(

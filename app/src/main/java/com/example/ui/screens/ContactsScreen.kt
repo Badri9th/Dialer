@@ -24,7 +24,13 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
@@ -33,10 +39,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,10 +52,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ContactRecordingRuleEntity
+import com.example.data.model.ContactAccount
 import com.example.data.model.DialerContact
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.EmptyStateView
@@ -61,14 +68,20 @@ import com.example.ui.theme.CallEndCrimson
 import com.example.ui.theme.CallMissedAmber
 import com.example.ui.theme.RecordDotRed
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ContactsScreen(
     contacts: List<DialerContact>,
+    contactAccounts: List<ContactAccount>,
+    activeAccountKey: String,
+    defaultAccountKey: String,
     autoRecordNumbers: Set<String>,
     autoRecordRules: List<ContactRecordingRuleEntity>,
     blockedNumbersSet: Set<String>,
     recordedCounts: Map<String, Int>,
     hasContactsPermission: Boolean,
+    onSelectAccount: (String) -> Unit,
+    onSetDefaultAccount: (String) -> Unit,
     onCall: (String) -> Unit,
     onMessage: (String) -> Unit,
     onToggleAutoRecord: (String, String, Boolean) -> Unit,
@@ -128,6 +141,137 @@ fun ContactsScreen(
                             modifier = Modifier.testTag("add_auto_record_rule_button"),
                         ) {
                             Text("Add Rule")
+                        }
+                    }
+                }
+            }
+
+            // Account filter chips (Gmail / Device / SIM) with default pinning
+            if (hasContactsPermission && contactAccounts.size > 1) {
+                item(key = "account_filter_strip") {
+                    val activeAccount = contactAccounts.firstOrNull { it.key == activeAccountKey }
+                    val showSetDefault = activeAccount != null && activeAccountKey != defaultAccountKey
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp),
+                        ) {
+                            items(contactAccounts, key = { "acct_${it.key}" }) { account ->
+                                val isSelected = account.key == activeAccountKey
+                                val isDefault = account.key == defaultAccountKey
+                                val chipLabel = if (account.isAll) {
+                                    "All (${account.contactCount})"
+                                } else {
+                                    "${shortenAccountLabel(account.label)} (${account.contactCount})"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .border(
+                                            width = if (isSelected) 1.dp else 0.7.dp,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                        )
+                                        .clip(RoundedCornerShape(50))
+                                        .combinedClickable(
+                                            onClick = { onSelectAccount(account.key) },
+                                            onLongClick = { onSetDefaultAccount(account.key) },
+                                        )
+                                        .testTag("contact_account_chip_${account.key}"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    ) {
+                                        if (isDefault) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PushPin,
+                                                contentDescription = "Default account",
+                                                tint = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                        } else if (account.isGoogle) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AccountCircle,
+                                                contentDescription = null,
+                                                tint = if (isSelected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                        }
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showSetDefault && activeAccount != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Showing ${activeAccount.label}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onSetDefaultAccount(activeAccount.key) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("contact_account_set_default_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PushPin,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Set as default",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -201,9 +345,6 @@ fun ContactsScreen(
                         isBlocked = isBlocked,
                         clipCount = clipCount,
                         onRowClick = { onOpenNumberDetail(rule.phoneNumber, rule.displayName) },
-                        onToggleAutoRecord = { enabled ->
-                            onToggleAutoRecord(rule.phoneNumber, rule.displayName, enabled)
-                        },
                         onCall = { onCall(rule.phoneNumber) },
                         onMessage = { onMessage(rule.phoneNumber) },
                     )
@@ -215,7 +356,7 @@ fun ContactsScreen(
                     EmptyStateView(
                         icon = Icons.Filled.Contacts,
                         title = "Contacts permission needed",
-                        subtitle = "Allow contacts access to browse everyone and toggle silent auto-recording per contact. You can also tap + to add a number rule now.",
+                        subtitle = "Allow contacts access to browse everyone and filter by Gmail or device account. You can also tap + to add a number rule now.",
                         actionLabel = "Grant Permissions",
                         onAction = onGrantPermission,
                     )
@@ -225,15 +366,33 @@ fun ContactsScreen(
                     EmptyStateView(
                         icon = Icons.Filled.Contacts,
                         title = "No contacts found",
-                        subtitle = "Device contacts matching your search will appear here with per-contact recording switches.",
+                        subtitle = if (activeAccountKey != ContactAccount.ALL_KEY) {
+                            "No contacts matched in this account. Switch back to All to browse every contact."
+                        } else {
+                            "Device contacts matching your search will appear here."
+                        },
+                        actionLabel = if (activeAccountKey != ContactAccount.ALL_KEY) "Show All" else null,
+                        onAction = if (activeAccountKey != ContactAccount.ALL_KEY) {
+                            { onSelectAccount(ContactAccount.ALL_KEY) }
+                        } else {
+                            null
+                        },
                     )
                 }
             } else {
+                val activeLabel = contactAccounts.firstOrNull { it.key == activeAccountKey }
+                    ?.takeIf { !it.isAll }?.label
                 item(key = "device_contacts_header") {
                     Text(
-                        text = "All Contacts (${contacts.size})",
+                        text = if (activeLabel != null) {
+                            "$activeLabel (${contacts.size})"
+                        } else {
+                            "All Contacts (${contacts.size})"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     )
                 }
@@ -256,9 +415,6 @@ fun ContactsScreen(
                         isBlocked = isBlocked,
                         clipCount = clipCount,
                         onRowClick = { onOpenContact(contact) },
-                        onToggleAutoRecord = { enabled ->
-                            onToggleAutoRecord(contact.phoneNumber, contact.displayName, enabled)
-                        },
                         onCall = { onCall(contact.phoneNumber) },
                         onMessage = { onMessage(contact.phoneNumber) },
                     )
@@ -293,6 +449,16 @@ fun ContactsScreen(
     }
 }
 
+private fun shortenAccountLabel(label: String): String {
+    return if (label.length > 22 && label.contains('@')) {
+        val local = label.substringBefore('@')
+        val domain = label.substringAfter('@')
+        if (local.length > 14) "${local.take(12)}…@${domain.substringBefore('.')}" else "$local@${domain.substringBefore('.')}"
+    } else {
+        label
+    }
+}
+
 @Composable
 private fun ContactRowCard(
     name: String,
@@ -303,7 +469,6 @@ private fun ContactRowCard(
     isBlocked: Boolean,
     clipCount: Int,
     onRowClick: () -> Unit,
-    onToggleAutoRecord: (Boolean) -> Unit,
     onCall: () -> Unit,
     onMessage: () -> Unit,
 ) {
@@ -325,88 +490,79 @@ private fun ContactRowCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-            ContactAvatar(
-                name = name,
-                fallbackNumber = phoneNumber,
-                size = 44.dp,
-                showAutoRecordDot = isAutoRecord,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (isStarred) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = "Favorite contact",
-                            tint = CallMissedAmber,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    if (clipCount > 0) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = "$clipCount recordings",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (isBlocked) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Block,
-                            contentDescription = "Blocked",
-                            tint = CallEndCrimson,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    } else if (isAutoRecord) {
-                        Spacer(Modifier.width(6.dp))
-                        SilentRecordBadge(text = "Auto")
-                    }
-                }
-            }
-            Spacer(Modifier.width(4.dp))
-            Switch(
-                checked = isAutoRecord,
-                onCheckedChange = onToggleAutoRecord,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = RecordDotRed,
-                ),
-                modifier = Modifier.testTag("contact_autorec_switch_${phoneNumber.filter { it.isDigit() }}"),
-            )
-            IconButton(
-                onClick = onCall,
-                modifier = Modifier.testTag("contact_call_button_${phoneNumber.filter { it.isDigit() }}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Call,
-                    contentDescription = "Call $name",
-                    tint = CallAcceptEmerald,
-                    modifier = Modifier.size(21.dp),
+                ContactAvatar(
+                    name = name,
+                    fallbackNumber = phoneNumber,
+                    size = 44.dp,
+                    showAutoRecordDot = isAutoRecord,
                 )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isStarred) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = "Favorite contact",
+                                tint = CallMissedAmber,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        if (clipCount > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = "$clipCount recordings",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isBlocked) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Block,
+                                contentDescription = "Blocked",
+                                tint = CallEndCrimson,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else if (isAutoRecord) {
+                            Spacer(Modifier.width(6.dp))
+                            SilentRecordBadge(text = "Auto")
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = onCall,
+                    modifier = Modifier.testTag("contact_call_button_${phoneNumber.filter { it.isDigit() }}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Call,
+                        contentDescription = "Call $name",
+                        tint = CallAcceptEmerald,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
         }
-    }
     }
 }
 

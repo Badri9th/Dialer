@@ -94,6 +94,7 @@ data class DialerSettings(
     val callWallpaperBlur: Float = 14f,
     val callWallpaperDim: Float = 0.42f,
     val incomingAnswerStyle: IncomingAnswerStyle = IncomingAnswerStyle.TAP_BUTTONS,
+    val defaultContactAccountKey: String = com.example.data.model.ContactAccount.ALL_KEY,
 ) {
     companion object {
         const val PREF_SIM_ASK = "ASK"
@@ -135,6 +136,7 @@ class AppPreferences(private val context: Context) {
         val CALL_WALLPAPER_BLUR = androidx.datastore.preferences.core.floatPreferencesKey("call_wallpaper_blur")
         val CALL_WALLPAPER_DIM = androidx.datastore.preferences.core.floatPreferencesKey("call_wallpaper_dim")
         val INCOMING_ANSWER_STYLE = stringPreferencesKey("incoming_answer_style")
+        val DEFAULT_CONTACT_ACCOUNT = stringPreferencesKey("default_contact_account")
     }
 
     val settingsFlow: Flow<DialerSettings> = context.dataStore.data.map { prefs ->
@@ -183,6 +185,9 @@ class AppPreferences(private val context: Context) {
             incomingAnswerStyle = prefs[Keys.INCOMING_ANSWER_STYLE]
                 ?.let { runCatching { IncomingAnswerStyle.valueOf(it) }.getOrNull() }
                 ?: IncomingAnswerStyle.TAP_BUTTONS,
+            defaultContactAccountKey = prefs[Keys.DEFAULT_CONTACT_ACCOUNT]
+                ?.takeIf { it.isNotBlank() }
+                ?: com.example.data.model.ContactAccount.ALL_KEY,
         )
     }
 
@@ -320,5 +325,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setIncomingAnswerStyle(style: IncomingAnswerStyle) {
         context.dataStore.edit { it[Keys.INCOMING_ANSWER_STYLE] = style.name }
+    }
+
+    suspend fun setDefaultContactAccountKey(key: String) {
+        val safeKey = key.trim().ifEmpty { com.example.data.model.ContactAccount.ALL_KEY }
+        context.dataStore.edit { it[Keys.DEFAULT_CONTACT_ACCOUNT] = safeKey }
     }
 }

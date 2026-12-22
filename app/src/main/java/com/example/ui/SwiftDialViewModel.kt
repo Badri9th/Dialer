@@ -31,6 +31,7 @@ import com.example.data.local.SpeedDialEntity
 import com.example.data.local.ThemeMode
 import com.example.data.model.CallDirection
 import com.example.data.model.CallLogEntry
+import com.example.data.model.ContactAccount
 import com.example.data.model.ContactRecordingGroup
 import com.example.data.model.CountryDialCodes
 import com.example.data.model.DialerContact
@@ -100,6 +101,11 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     private val _contacts = MutableStateFlow<List<DialerContact>>(emptyList())
     val contacts: StateFlow<List<DialerContact>> = _contacts.asStateFlow()
 
+    private val _contactAccounts = MutableStateFlow<List<ContactAccount>>(emptyList())
+    val contactAccounts: StateFlow<List<ContactAccount>> = _contactAccounts.asStateFlow()
+
+    private val _selectedAccountOverride = MutableStateFlow<String?>(null)
+
     private val _callLogs = MutableStateFlow<List<CallLogEntry>>(emptyList())
     val callLogs: StateFlow<List<CallLogEntry>> = _callLogs.asStateFlow()
 
@@ -156,7 +162,37 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     val shizukuStatus: StateFlow<ShizukuStatus> = app.shizukuManager.status
     val shizukuLastError: StateFlow<String?> = app.shizukuManager.lastError
 
-    val t9Matches: StateFlow<List<DialerContact>> = combine(_contacts, _dialQuery) { list, query ->
+    val activeContactAccountKey: StateFlow<String> = combine(
+        _selectedAccountOverride,
+        settings,
+        _contactAccounts,
+    ) { override, currentSettings, accounts ->
+        val candidate = override ?: currentSettings.defaultContactAccountKey
+        if (candidate == ContactAccount.ALL_KEY ||
+            accounts.isEmpty() ||
+            accounts.any { it.key == candidate }
+        ) {
+            candidate
+        } else {
+            ContactAccount.ALL_KEY
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ContactAccount.ALL_KEY)
+
+    private val accountFilteredContacts: StateFlow<List<DialerContact>> = combine(
+        _contacts,
+        activeContactAccountKey,
+    ) { list, accountKey ->
+        if (accountKey == ContactAccount.ALL_KEY) {
+            list
+        } else {
+            list.filter { accountKey in it.accountKeys }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val t9Matches: StateFlow<List<DialerContact>> = combine(
+        accountFilteredContacts,
+        _dialQuery,
+    ) { list, query ->
         if (query.isBlank()) emptyList() else T9SearchEngine.match(list, query, limit = 6)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -185,7 +221,7 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredContacts: StateFlow<List<DialerContact>> = combine(
-        _contacts,
+        accountFilteredContacts,
         _searchQuery,
         autoRecordNumbers,
     ) { list, query, autoSet ->
@@ -333,7 +369,9 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             if (status.hasReadContacts) {
-                _contacts.value = repository.loadDeviceContacts()
+                val snapshot = repository.loadDeviceContactsWithAccounts()
+                _contacts.value = snapshot.contacts
+                _contactAccounts.value = snapshot.accounts
             }
             if (status.hasReadCallLog) {
                 _callLogs.value = repository.loadCallLogs()
@@ -392,7 +430,9 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
             contactsObserver = object : ContentObserver(handler) {
                 override fun onChange(selfChange: Boolean) {
                     viewModelScope.launch {
-                        _contacts.value = repository.loadDeviceContacts()
+                        val snapshot = repository.loadDeviceContactsWithAccounts()
+                        _contacts.value = snapshot.contacts
+                        _contactAccounts.value = snapshot.accounts
                     }
                 }
             }.also { observer ->
@@ -791,6 +831,20 @@ class SwiftDialViewModel(application: Application) : AndroidViewModel(applicatio
     fun resetShizukuBlockedState() {
         app.shizukuManager.resetBlockedState()
         _statusMessage.value = "Shizuku will be retried on the next call."
+    }
+
+    fun selectContactAccount(key: String) {
+        _selectedAccountOverride.value = key
+    }
+
+    fun setDefaultContactAccount(key: String) {
+        val label = _contactAccounts.value.firstOrNull { it.key == key }?.label
+            ?: if (key == ContactAccount.ALL_KEY) "All accounts" else key.substringAfter('|')
+        _selectedAccountOverride.value = null
+        viewModelScope.launch {
+            preferences.setDefaultContactAccountKey(key)
+            _statusMessage.value = "Default contact account set to $label"
+        }
     }
 
     fun buildAccessibilitySettingsIntent(): Intent {

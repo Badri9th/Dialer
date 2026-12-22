@@ -21,6 +21,7 @@ import com.example.data.local.SpeedDialDao
 import com.example.data.local.SpeedDialEntity
 import com.example.data.model.CallDirection
 import com.example.data.model.CallLogEntry
+import com.example.data.model.ContactAccount
 import com.example.data.model.DialerContact
 import com.example.data.model.RecordingUiItem
 import com.example.data.model.SimAccountInfo
@@ -226,15 +227,59 @@ class SwiftDialRepository(
         }
     }
 
-    suspend fun loadDeviceContacts(): List<DialerContact> = withContext(Dispatchers.IO) {
+    data class DeviceContactsSnapshot(
+        val contacts: List<DialerContact>,
+        val accounts: List<ContactAccount>,
+    )
+
+    suspend fun loadDeviceContactsWithAccounts(): DeviceContactsSnapshot = withContext(Dispatchers.IO) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            return@withContext emptyList()
+            return@withContext DeviceContactsSnapshot(emptyList(), emptyList())
         }
 
-        val result = mutableListOf<DialerContact>()
-        val seenNormalized = mutableSetOf<String>()
+        // 1. Build contactId -> set of owning account keys and remember each account's metadata.
+        val contactIdToAccounts = HashMap<Long, MutableSet<String>>()
+        val accountMeta = HashMap<String, Pair<String, String>>() // key -> (type, friendlyLabel)
+
+        runCatching {
+            val rawProjection = arrayOf(
+                ContactsContract.RawContacts.CONTACT_ID,
+                ContactsContract.RawContacts.ACCOUNT_TYPE,
+                ContactsContract.RawContacts.ACCOUNT_NAME,
+            )
+            context.contentResolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                rawProjection,
+                "${ContactsContract.RawContacts.DELETED} = 0",
+                null,
+                null,
+            )?.use { cursor ->
+                val cidIdx = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts.CONTACT_ID)
+                val typeIdx = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                val nameIdx = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts.ACCOUNT_NAME)
+                while (cursor.moveToNext()) {
+                    val cid = cursor.getLong(cidIdx)
+                    if (cid <= 0L) continue
+                    val rawType = cursor.getString(typeIdx)?.trim().orEmpty().ifEmpty { "local" }
+                    val rawName = cursor.getString(nameIdx)?.trim().orEmpty()
+                    val label = ContactAccount.friendlyLabel(rawType, rawName)
+                    val key = if (label == "Phone" && rawName.isEmpty()) {
+                        ContactAccount.makeKey("local", "Phone")
+                    } else {
+                        ContactAccount.makeKey(rawType, rawName)
+                    }
+                    accountMeta.putIfAbsent(key, rawType to label)
+                    contactIdToAccounts.getOrPut(cid) { LinkedHashSet() }.add(key)
+                }
+            }
+        }.onFailure {
+            Log.w("SwiftDialRepository", "Could not query RawContacts accounts: ${it.message}")
+        }
+
+        // 2. Load phone contacts and merge account keys across rows sharing the same normalized number.
+        val byNormalized = LinkedHashMap<String, DialerContact>()
 
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -266,7 +311,20 @@ class SwiftDialRepository(
                     val number = cursor.getString(numberIdx)?.trim().orEmpty()
                     if (number.isEmpty()) continue
                     val normalized = PhoneUtils.normalizeNumber(number)
-                    if (normalized.isEmpty() || !seenNormalized.add(normalized)) continue
+                    if (normalized.isEmpty()) continue
+
+                    val contactId = cursor.getLong(idIdx)
+                    val rowAccounts = contactIdToAccounts[contactId].orEmpty()
+                    val existing = byNormalized[normalized]
+                    if (existing != null) {
+                        if (rowAccounts.isNotEmpty() && !existing.accountKeys.containsAll(rowAccounts)) {
+                            byNormalized[normalized] = existing.copy(
+                                accountKeys = existing.accountKeys + rowAccounts,
+                                isStarred = existing.isStarred || cursor.getInt(starredIdx) == 1,
+                            )
+                        }
+                        continue
+                    }
 
                     val name = cursor.getString(nameIdx)?.trim().orEmpty().ifEmpty { number }
                     val typeInt = cursor.getInt(typeIdx)
@@ -275,17 +333,16 @@ class SwiftDialRepository(
                         .getTypeLabel(context.resources, typeInt, customLabel)
                         .toString()
 
-                    result.add(
-                        DialerContact(
-                            id = cursor.getLong(idIdx),
-                            displayName = name,
-                            phoneNumber = number,
-                            normalizedNumber = normalized,
-                            phoneTypeLabel = typeLabel,
-                            isStarred = cursor.getInt(starredIdx) == 1,
-                            t9NameIndex = T9SearchEngine.toT9Digits(name),
-                            photoUri = cursor.getString(photoIdx),
-                        ),
+                    byNormalized[normalized] = DialerContact(
+                        id = contactId,
+                        displayName = name,
+                        phoneNumber = number,
+                        normalizedNumber = normalized,
+                        phoneTypeLabel = typeLabel,
+                        isStarred = cursor.getInt(starredIdx) == 1,
+                        t9NameIndex = T9SearchEngine.toT9Digits(name),
+                        photoUri = cursor.getString(photoIdx),
+                        accountKeys = rowAccounts.toSet(),
                     )
                 }
             }
@@ -293,8 +350,51 @@ class SwiftDialRepository(
             Log.e("SwiftDialRepository", "Error loading contacts: ${it.message}")
         }
 
-        result
+        val contacts = byNormalized.values.toList()
+
+        // 3. Build account list with exact contact counts matching the deduplicated contact list.
+        val countMap = HashMap<String, Int>()
+        contacts.forEach { contact ->
+            contact.accountKeys.forEach { key ->
+                countMap[key] = (countMap[key] ?: 0) + 1
+            }
+        }
+
+        val discovered = countMap.entries
+            .mapNotNull { (key, count) ->
+                if (count <= 0) return@mapNotNull null
+                val (type, label) = accountMeta[key] ?: return@mapNotNull null
+                ContactAccount(
+                    key = key,
+                    label = label,
+                    accountType = type,
+                    contactCount = count,
+                )
+            }
+            .sortedWith(
+                compareByDescending<ContactAccount> { it.isGoogle }
+                    .thenByDescending { it.contactCount }
+                    .thenBy { it.label.lowercase() },
+            )
+
+        val accounts = if (contacts.isNotEmpty()) {
+            listOf(
+                ContactAccount(
+                    key = ContactAccount.ALL_KEY,
+                    label = "All",
+                    accountType = "all",
+                    contactCount = contacts.size,
+                ),
+            ) + discovered
+        } else {
+            emptyList()
+        }
+
+        DeviceContactsSnapshot(contacts = contacts, accounts = accounts)
     }
+
+    suspend fun loadDeviceContacts(): List<DialerContact> =
+        loadDeviceContactsWithAccounts().contacts
 
     suspend fun loadCallLogs(limit: Int = 200): List<CallLogEntry> = withContext(Dispatchers.IO) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) !=

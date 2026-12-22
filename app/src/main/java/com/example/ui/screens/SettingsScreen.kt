@@ -106,6 +106,7 @@ import com.example.data.local.PrefixMode
 import com.example.data.local.RecordingSourceStrategy
 import com.example.data.local.SpeakerFallbackMode
 import com.example.data.local.ThemeMode
+import com.example.data.model.ContactAccount
 import com.example.data.model.CountryDialCodes
 import com.example.data.model.PermissionsStatus
 import com.example.data.model.SimAccountInfo
@@ -125,6 +126,7 @@ fun SettingsScreen(
     permissions: PermissionsStatus,
     updateState: UpdateCheckState,
     simAccounts: List<SimAccountInfo>,
+    contactAccounts: List<ContactAccount>,
     blockedCount: Int,
     speedDialCount: Int,
     recordingCount: Int,
@@ -161,6 +163,7 @@ fun SettingsScreen(
     onOpenShizukuApp: () -> Unit,
     onRetryShizuku: () -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    onDefaultContactAccountChange: (String) -> Unit,
     onAutoCheckUpdatesChange: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onDeleteAllRecordings: () -> Unit,
@@ -170,6 +173,7 @@ fun SettingsScreen(
 
     var confirmClearAll by remember { mutableStateOf(false) }
     var showAccessibilityGuide by remember { mutableStateOf(false) }
+    var showDefaultAccountPicker by remember { mutableStateOf(false) }
     var permissionsExpanded by remember { mutableStateOf(!permissions.allCoreGranted) }
     var customPrefixDraft by remember(settings.customPrefix) { mutableStateOf(settings.customPrefix) }
     val selectedCountry = remember(settings.prefixCountryIso) {
@@ -1153,6 +1157,29 @@ fun SettingsScreen(
                                 onCheckedChange = onHapticsChange,
                                 testTag = "settings_haptics_switch",
                             )
+
+                            if (contactAccounts.size > 1) {
+                                InsetDivider()
+                                val currentAccountLabel = contactAccounts
+                                    .firstOrNull { it.key == settings.defaultContactAccountKey }
+                                    ?.let { acct ->
+                                        if (acct.isAll) "All (${acct.contactCount})" else "${acct.label} (${acct.contactCount})"
+                                    } ?: "All accounts"
+                                SettingsActionRow(
+                                    icon = Icons.Filled.Call,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    title = "Default Contact Account",
+                                    subtitle = currentAccountLabel,
+                                    onClick = { showDefaultAccountPicker = true },
+                                    trailing = {
+                                        Icon(
+                                            imageVector = Icons.Filled.ChevronRight,
+                                            contentDescription = "Choose default contact account",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -1307,6 +1334,75 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { confirmClearAll = false }) {
                     Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showDefaultAccountPicker) {
+        AlertDialog(
+            onDismissRequest = { showDefaultAccountPicker = false },
+            title = { Text("Default Contact Account") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Applies to both the Contacts tab and Keypad T9 matches when SwiftDial opens.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    contactAccounts.forEach { account ->
+                        val selected = account.key == settings.defaultContactAccountKey
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onDefaultContactAccountChange(account.key)
+                                    showDefaultAccountPicker = false
+                                }
+                                .testTag("settings_account_option_${account.key}"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (account.isAll) "All Contacts" else account.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${account.contactCount} contact${if (account.contactCount == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDefaultAccountPicker = false }) {
+                    Text("Close")
                 }
             },
         )

@@ -177,6 +177,8 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
     val recordingsFilter by viewModel.recordingsFilter.collectAsStateWithLifecycle()
     val filteredCallLogs by viewModel.filteredCallLogs.collectAsStateWithLifecycle()
     val filteredContacts by viewModel.filteredContacts.collectAsStateWithLifecycle()
+    val contactAccounts by viewModel.contactAccounts.collectAsStateWithLifecycle()
+    val activeContactAccountKey by viewModel.activeContactAccountKey.collectAsStateWithLifecycle()
     val filteredRecordings by viewModel.filteredRecordings.collectAsStateWithLifecycle()
     val groupedRecordings by viewModel.groupedRecordingsByContact.collectAsStateWithLifecycle()
     val allRecordings by viewModel.recordings.collectAsStateWithLifecycle()
@@ -486,6 +488,10 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                                         simAccounts = simAccounts,
                                         preferredSimId = settings.preferredSimId,
                                         activeAutoPrefix = if (settings.autoPrefixEnabled) viewModel.effectivePrefix(settings) else null,
+                                        activeContactAccountLabel = contactAccounts
+                                            .firstOrNull { it.key == activeContactAccountKey }
+                                            ?.takeIf { !it.isAll }
+                                            ?.label,
                                         dtmfEnabled = settings.dtmfKeypadTones,
                                         hapticEnabled = settings.hapticFeedback,
                                         onDigitPress = viewModel::appendDialDigit,
@@ -524,11 +530,16 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
 
                                     AppTab.CONTACTS -> ContactsScreen(
                                         contacts = filteredContacts,
+                                        contactAccounts = contactAccounts,
+                                        activeAccountKey = activeContactAccountKey,
+                                        defaultAccountKey = settings.defaultContactAccountKey,
                                         autoRecordNumbers = autoRecordNumbers,
                                         autoRecordRules = autoRecordRules,
                                         blockedNumbersSet = blockedNumbersSet,
                                         recordedCounts = recordedCounts,
                                         hasContactsPermission = permissions.hasReadContacts,
+                                        onSelectAccount = viewModel::selectContactAccount,
+                                        onSetDefaultAccount = viewModel::setDefaultContactAccount,
                                         onCall = { number -> viewModel.placeCall(number) },
                                         onMessage = { number -> viewModel.sendSms(number) },
                                         onToggleAutoRecord = viewModel::toggleContactAutoRecord,
@@ -574,6 +585,7 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                 permissions = permissions,
                 updateState = updateState,
                 simAccounts = simAccounts,
+                contactAccounts = contactAccounts,
                 blockedCount = blockedNumbers.size,
                 speedDialCount = speedDials.size,
                 recordingCount = allRecordings.size,
@@ -612,6 +624,7 @@ private fun SwiftDialApp(viewModel: SwiftDialViewModel) {
                 onOpenShizukuApp = viewModel::openShizukuAppOrDownload,
                 onRetryShizuku = viewModel::resetShizukuBlockedState,
                 onDynamicColorChange = viewModel::setDynamicColor,
+                onDefaultContactAccountChange = viewModel::setDefaultContactAccount,
                 onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdatesOnLaunch,
                 onCheckForUpdates = { viewModel.checkForUpdates(silentOnError = false) },
                 onDeleteAllRecordings = viewModel::deleteAllRecordings,
